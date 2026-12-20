@@ -369,8 +369,28 @@ def pretty(c):
 
 def fmt_val(v):
     if isinstance(v, (float, np.floating)):
+        if not np.isnan(v) and 1900 <= v <= 2100 and float(v).is_integer():
+            return f"{int(v)}"  # years
         return "—" if np.isnan(v) else (f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.1f}")
     return str(v)
+
+
+def build_hint(col):
+    """'Most cars: low – high · typical x' for numbers, 'Most common: a, b, c' for choices (from the training sample)."""
+    if not (isinstance(bg, pd.DataFrame) and col in bg.columns):
+        return ""
+    if NUM.get(col, True):
+        x = pd.to_numeric(bg[col], errors="coerce").dropna()
+        if x.empty:
+            return ""
+        lo, med, hi = x.quantile([0.05, 0.5, 0.95])
+        return f"💡 Most cars: {fmt_val(float(lo))} – {fmt_val(float(hi))} · typical {fmt_val(float(med))}"
+    vc = bg[col].dropna().astype(str)
+    vc = vc[~vc.isin(BAD)].value_counts()
+    return f"💡 Most common: {', '.join(vc.index[:3])}" if len(vc) else ""
+
+
+HINTS = {c: build_hint(c) for c in fields}
 
 
 def money(v):
@@ -398,6 +418,8 @@ def field(col, help=None):
         st.selectbox(pretty(col), CAT_OPTS[col], index=None, placeholder="Not selected", **kw)
     else:
         st.text_input(pretty(col), **kw)
+    if HINTS.get(col):
+        st.caption(HINTS[col])
 
 
 def model_info():
@@ -407,14 +429,15 @@ def model_info():
     return str(name), (float(r2) if r2 is not None else None)
 
 
-def fig_explain(base, contrib, pred, input_df, dark, top=None):
+def fig_explain(base, contrib, pred, input_df, dark, top=None, typ=None):
     """Clear step chart: start price -> each feature adds/removes -> final price."""
     items = sorted(contrib.items(), key=lambda kv: -abs(kv[1]))
     shown, rest = (items, 0.0) if top is None else (items[:top], sum(v for _, v in items[top:]))
     labels, deltas = ["Starting price (average car)"], []
     for f, v in shown:
         cur = input_df[f].iloc[0] if f in input_df.columns else ""
-        labels.append(f"{pretty(f)} (not entered)" if (not isinstance(cur, str) and pd.isna(cur)) else f"{pretty(f)} = {fmt_val(cur)}")
+        tp = f"  · typical {fmt_val(typ[f])}" if typ and f in typ else ""
+        labels.append(f"{pretty(f)} (not entered){tp}" if (not isinstance(cur, str) and pd.isna(cur)) else f"{pretty(f)} = {fmt_val(cur)}{tp}")
         deltas.append(v)
     if abs(rest) > 0.5:
         labels.append("All other features")
@@ -448,12 +471,15 @@ if page == PAGES[0]:
     st.markdown("### Vehicle details")
     c1, c2, c3 = st.columns(3)
     c1.number_input("Year (Required)", min_value=1950, max_value=2026, step=1, value=None, placeholder="e.g. 2019", key="field_year")
+    c1.caption(HINTS.get("year", ""))
     c2.number_input("Mileage (Required)", min_value=0.0, max_value=1_000_000.0, step=1000.0, value=None, placeholder="e.g. 45000", key="field_mileage")
+    c2.caption(HINTS.get("mileage", ""))
     with c3:
         if make_options:
             if st.session_state["field_make_name"] not in make_options:
                 st.session_state["field_make_name"] = None
             st.selectbox("Make (Required)", make_options, index=None, placeholder="Select make", key="field_make_name")
+            st.caption(HINTS.get("make_name", ""))
         else:
             st.text_input("Make (Required)", key="field_make_name")
 
@@ -521,8 +547,9 @@ elif page == PAGES[1]:
                 f'<span style="color:#10b981">green</span> raised the price, '
                 f'<span style="color:#f43f5e">red</span> lowered it. The last bar is the final price.</span></div>',
                 unsafe_allow_html=True)
-    st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark), width="stretch")
-    st.caption("\"Average car\" = the average price the model gives to cars from its training data. Each bar is the fair share of the price change caused by one feature of your car. Mileage includes mileage-per-year, and Year includes the car age. The price axis starts near the average price so changes are easy to see.")
+    typ = typical_values(list(res["df"].columns), bg, num_cols, cat_cols)
+    st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark, typ=typ), width="stretch")
+    st.caption("\"Average car\" = the average price the model gives to cars from its training data. Typical = the median value (or most common choice) in the training data. Each bar is the fair share of the price change caused by one feature of your car. Mileage includes mileage-per-year, and Year includes the car age. The price axis starts near the average price so changes are easy to see.")
 
 # ============================== Page 3: Feature table ==============================
 else:
@@ -531,6 +558,7 @@ else:
         st.stop()
     base, contrib, method = res["xai"]
     input_df, pred = res["df"], res["prediction"]
+    typ = typical_values(list(input_df.columns), bg, num_cols, cat_cols)
     rows = []
     for f, v in sorted(contrib.items(), key=lambda kv: -abs(kv[1])):
         cur = input_df[f].iloc[0] if f in input_df.columns else "—"
@@ -542,7 +570,7 @@ else:
             direction, effect, desc = "↑ Increases", f"+${v:,.0f}", f"{label} added ${v:,.0f} to the price"
         else:
             direction, effect, desc = "↓ Decreases", f"-${abs(v):,.0f}", f"{label} removed ${abs(v):,.0f} from the price"
-        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Direction": direction,
+        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Typical value": fmt_val(typ.get(f, "—")), "Direction": direction,
                      "Effect on price": effect, "Description": desc, "_num": round(float(v), 2)})
     tbl = pd.DataFrame(rows)
     m1, m2, m3 = st.columns(3)
