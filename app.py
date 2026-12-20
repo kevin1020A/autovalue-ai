@@ -205,6 +205,33 @@ def safe_predict(model, df):
         return np.full(len(df), np.nan)
 
 
+def typical_values(cols, bg, num, cat):
+    """A genuinely typical car: median of numeric columns, most common value of categorical ones."""
+    vals = {}
+    for c in cols:
+        numeric = is_numeric(c, bg, num, cat)
+        if isinstance(bg, pd.DataFrame) and c in bg.columns:
+            if numeric:
+                m = pd.to_numeric(bg[c], errors="coerce").median()
+                vals[c] = float(m) if pd.notna(m) else default_for(c, bg, True)
+            else:
+                vc = bg[c].dropna().astype(str)
+                vc = vc[~vc.isin(BAD)].value_counts()
+                vals[c] = str(vc.index[0]) if len(vc) else default_for(c, bg, False)
+        else:
+            vals[c] = default_for(c, bg, numeric)
+    return vals
+
+
+def merge_engineered(contrib):
+    """car_age belongs to year, mileage_per_year belongs to mileage: show one effect for each."""
+    out = dict(contrib)
+    for derived, source in (("car_age", "year"), ("mileage_per_year", "mileage")):
+        if derived in out and source in out:
+            out[source] += out.pop(derived)
+    return out
+
+
 def contributions(bundle, input_df, prediction, bg, num, cat):
     """Attribution per feature. SHAP for tree models, else order-averaged marginal attribution."""
     model, pre = bundle["model"], bundle.get("preprocessor")
@@ -224,12 +251,12 @@ def contributions(bundle, input_df, prediction, bg, num, cat):
                 clean = n.split("__")[-1]
                 tgt = next((c for c in input_df.columns if clean == c or clean.startswith(c + "_")), clean)
                 grouped[tgt] = grouped.get(tgt, 0.0) + float(v)
-            return float(np.asarray(ex.expected_value).reshape(-1)[0]), grouped, "SHAP TreeExplainer"
+            return float(np.asarray(ex.expected_value).reshape(-1)[0]), merge_engineered(grouped), "SHAP TreeExplainer"
     except Exception:
         pass
 
     cols = list(input_df.columns)
-    ref_vals = {c: default_for(c, bg, is_numeric(c, bg, num, cat)) for c in cols}
+    ref_vals = typical_values(cols, bg, num, cat)
     ref = build_input_df(ref_vals, cols, bg, num, cat).iloc[0].to_dict()
     cur = input_df.iloc[0].to_dict()
 
@@ -246,7 +273,7 @@ def contributions(bundle, input_df, prediction, bg, num, cat):
         return base_default, {c: 0.0 for c in cols}, "Fallback (no attribution)"
     d_f = dict(zip(cols, np.diff(p_f)))
     d_r = dict(zip(cols[::-1], np.diff(p_r)))
-    return float(p_f[0]), {c: (d_f[c] + d_r[c]) / 2 for c in cols}, "Order-averaged marginal attribution"
+    return float(p_f[0]), merge_engineered({c: (d_f[c] + d_r[c]) / 2 for c in cols}), "Order-averaged marginal attribution"
 
 
 # ============================== Charts ==============================
@@ -505,7 +532,7 @@ elif page == PAGES[1]:
                 f'<span style="color:#f43f5e">red</span> lowered it. The last bar is the final price.</span></div>',
                 unsafe_allow_html=True)
     st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark), width="stretch")
-    st.caption("The price axis starts close to the typical price so the changes are easy to see.")
+    st.caption("\"Typical car\" = the median specs of the cars the model was trained on. Each bar compares your car with that typical car. Mileage includes mileage-per-year, and Year includes the car age. The price axis starts near the typical price so changes are easy to see.")
 
 # ============================== Page 3: Feature table ==============================
 else:
@@ -526,6 +553,7 @@ else:
     m2.metric("Total effect of features", money(sum(contrib.values())))
     m3.metric("Predicted price", f"${pred:,.0f}")
     st.markdown("#### Every feature and its effect")
+    st.caption("Effects are measured against a typical car (median specs of the training data). Mileage includes mileage-per-year, and Year includes the car age.")
     st.dataframe(tbl, width="stretch", hide_index=True,
                  column_config={"Effect on price ($)": st.column_config.NumberColumn(format="%+.0f")})
     st.download_button("⬇️ Download table (CSV)", tbl.to_csv(index=False).encode("utf-8"),
