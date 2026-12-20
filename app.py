@@ -9,8 +9,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(page_title="AutoVal AI · Premium", page_icon="🚗", layout="wide",
-                   initial_sidebar_state="expanded")
+st.set_page_config(
+    page_title="AutoVal AI · Premium",
+    page_icon="🚗",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 HERO = "https://images.unsplash.com/photo-1544636331-e26879cd4d9b?auto=format&fit=crop&w=1800&q=85"
 REFERENCE_YEAR = 2022
@@ -66,7 +70,6 @@ def apply_theme(dark: bool):
     .kpi .v{{font-size:30px;font-weight:800;margin:4px 0 0;color:{t['val']}}}
     .kpi .v.a{{color:{t['acc']}}} .kpi .n{{font-size:12px;color:{t['lab']};margin-top:2px}}
     .sec{{background:{t['sec']};border:1px solid {t['bd']};border-radius:16px;padding:14px 20px;margin:6px 0 14px}}
-    .deal{{border-radius:14px;padding:12px 18px;margin:12px 0;font-weight:600;border:1px solid {t['bd']}}}
     </style>""", unsafe_allow_html=True)
 
 
@@ -146,22 +149,7 @@ def is_numeric(col, bg, num, cat):
     return isinstance(DEFAULTS.get(col), (int, float))
 
 
-def default_for(col, bg, numeric):
-    if col in DEFAULTS:
-        v = DEFAULTS[col]
-        return 1.0 if numeric and isinstance(v, str) else v
-    if isinstance(bg, pd.DataFrame) and col in bg.columns:
-        if numeric:
-            med = pd.to_numeric(bg[col], errors="coerce").median()
-            return float(med) if pd.notna(med) and med != 0 else 1.0
-        vc = bg[col].dropna().astype(str)
-        vc = vc[~vc.isin(BAD)].value_counts()
-        return str(vc.index[0]) if len(vc) else "Standard"
-    return 1.0 if numeric else "Standard"
-
-
 def infer_reference_year(bg, fallback=REFERENCE_YEAR):
-    """Training used reference_year = max(year). Recover it from background_X (year + car_age)."""
     try:
         if isinstance(bg, pd.DataFrame) and {"year", "car_age"} <= set(bg.columns):
             return int((bg["year"] + bg["car_age"]).mode().iloc[0])
@@ -176,7 +164,7 @@ def infer_reference_year(bg, fallback=REFERENCE_YEAR):
 def add_engineered(df: pd.DataFrame) -> pd.DataFrame:
     age = (REFERENCE_YEAR - pd.to_numeric(df["year"], errors="coerce")).clip(lower=0)
     df["car_age"] = age
-    df["mileage_per_year"] = pd.to_numeric(df["mileage"], errors="coerce") / (age + 1)  # same as training
+    df["mileage_per_year"] = pd.to_numeric(df["mileage"], errors="coerce") / (age + 1)
     return df
 
 
@@ -203,57 +191,31 @@ def safe_predict(model, df):
         return np.full(len(df), np.nan)
 
 
-def typical_values(cols, bg, num, cat):
-    """A typical car: median of numeric columns, most common value of categorical ones (fallback only)."""
-    vals = {}
-    for c in cols:
-        numeric = is_numeric(c, bg, num, cat)
-        if isinstance(bg, pd.DataFrame) and c in bg.columns:
-            if numeric:
-                m = pd.to_numeric(bg[c], errors="coerce").median()
-                vals[c] = float(m) if pd.notna(m) else default_for(c, bg, True)
-            else:
-                vc = bg[c].dropna().astype(str)
-                vc = vc[~vc.isin(BAD)].value_counts()
-                vals[c] = str(vc.index[0]) if len(vc) else default_for(c, bg, False)
-        else:
-            vals[c] = default_for(c, bg, numeric)
-    return vals
-
-
-def contributions(bundle, input_df, prediction, bg, num, cat, n_perm=40):
-    """Per-feature effect on the price (Shapley sampling).
-    Start from real cars of the training sample, switch features to YOUR car's values one by one in a random
-    order, and record how much the price moves each time. Averaging over many random orders and starting cars
-    gives each feature's fair share, and the shares add up exactly to (your price - average price)."""
+def contributions(bundle, input_df, prediction, bg, num, cat, order=None):
     model = bundle["model"]
     cols = list(input_df.columns)
     cur = input_df.iloc[0].to_dict()
 
     groups, used = [], set()
     for main, derived in (("year", "car_age"), ("mileage", "mileage_per_year")):
-        if main in cols and derived in cols:  # engineered columns move together with their source
+        if main in cols and derived in cols:
             groups.append((main, [main, derived]))
             used |= {main, derived}
     groups += [(c, [c]) for c in cols if c not in used]
+    rank = {c: i for i, c in enumerate(order or [])}
+    groups.sort(key=lambda g: rank.get(g[0], 10 ** 6))
 
-    if isinstance(bg, pd.DataFrame) and len(bg) > 0 and set(cols) <= set(bg.columns):
-        pool = bg[cols].reset_index(drop=True)
-    else:
-        pool = build_input_df(typical_values(cols, bg, num, cat), cols, bg, num, cat)
+    def entered(g):
+        v = cur[g[0]]
+        return not (v is None or (not isinstance(v, str) and pd.isna(v)))
 
-    rng = np.random.default_rng(42)  # same inputs -> same explanation
-    starts = rng.integers(0, len(pool), n_perm)
-    rows, orders = [], []
-    for k in range(n_perm):
-        state = pool.iloc[int(starts[k])].to_dict()
+    steps = [g for g in groups if entered(g)]
+    state = {c: np.nan for c in cols}
+    rows = [dict(state)]
+    for g in steps:
+        for c in g[1]:
+            state[c] = cur[c]
         rows.append(dict(state))
-        order = rng.permutation(len(groups))
-        orders.append(order)
-        for gi in order:
-            for c in groups[gi][1]:
-                state[c] = cur[c]
-            rows.append(dict(state))
     df = pd.DataFrame(rows)[cols]
     for c in cols:
         if is_numeric(c, bg, num, cat):
@@ -264,12 +226,10 @@ def contributions(bundle, input_df, prediction, bg, num, cat, n_perm=40):
     preds = safe_predict(model, df)
     if np.isnan(preds).any():
         return float(bundle.get("baseline_price", prediction)), {g[0]: 0.0 for g in groups}, "Fallback (no attribution)"
-    preds = preds.reshape(n_perm, len(groups) + 1)
     contrib = {g[0]: 0.0 for g in groups}
-    for k in range(n_perm):
-        for pos, gi in enumerate(orders[k]):
-            contrib[groups[gi][0]] += float(preds[k, pos + 1] - preds[k, pos]) / n_perm
-    return float(preds[:, 0].mean()), contrib, f"Shapley sampling ({n_perm} random orders)"
+    for g, d in zip(steps, np.diff(preds)):
+        contrib[g[0]] = float(d)
+    return float(preds[0]), contrib, "Step-by-step build-up"
 
 
 # ============================== Charts ==============================
@@ -304,12 +264,12 @@ CAT_OPTS = {c: known_categories(model, bundle, bg, c) for c in fields if not NUM
 
 
 def initial(col):
-    """Every field starts empty: numbers blank, choices unselected. The user decides."""
     return None
 
 
 def reset_fields(overrides=None):
     st.session_state["touched"] = set(overrides or {})
+    st.session_state["result"] = None
     for c in fields:
         st.session_state[f"field_{c}"] = initial(c)
     for c, v in (overrides or {}).items():
@@ -322,13 +282,12 @@ def reset_fields(overrides=None):
         st.session_state[k] = int(v) if c == "year" else (float(v) if NUM.get(c, True) else str(v))
 
 
-for c in fields:  # re-save every run so values survive page switches
+for c in fields:
     if f"field_{c}" in st.session_state:
         st.session_state[f"field_{c}"] = st.session_state[f"field_{c}"]
 for c in fields:
     if f"field_{c}" not in st.session_state:
         st.session_state[f"field_{c}"] = initial(c)
-st.session_state.setdefault("asking", 0.0)
 
 # ============================== Sidebar (3 pages only) ==============================
 PAGES = ["💰 Predict Price", "🔍 Explainable AI · Graph", "📋 Explainable AI · Feature Table"]
@@ -370,21 +329,20 @@ def pretty(c):
 def fmt_val(v):
     if isinstance(v, (float, np.floating)):
         if not np.isnan(v) and 1900 <= v <= 2100 and float(v).is_integer():
-            return f"{int(v)}"  # years
+            return f"{int(v)}"
         return "—" if np.isnan(v) else (f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.1f}")
     return str(v)
 
 
 def build_hint(col):
-    """'Most cars: low – high · typical x' for numbers, 'Most common: a, b, c' for choices (from the training sample)."""
     if not (isinstance(bg, pd.DataFrame) and col in bg.columns):
         return ""
     if NUM.get(col, True):
         x = pd.to_numeric(bg[col], errors="coerce").dropna()
         if x.empty:
             return ""
-        lo, med, hi = x.quantile([0.05, 0.5, 0.95])
-        return f"💡 Most cars: {fmt_val(float(lo))} – {fmt_val(float(hi))} · typical {fmt_val(float(med))}"
+        lo, hi = x.quantile([0.05, 0.95])
+        return f"💡 Most cars: {fmt_val(float(lo))} – {fmt_val(float(hi))}"
     vc = bg[col].dropna().astype(str)
     vc = vc[~vc.isin(BAD)].value_counts()
     return f"💡 Most common: {', '.join(vc.index[:3])}" if len(vc) else ""
@@ -429,39 +387,50 @@ def model_info():
     return str(name), (float(r2) if r2 is not None else None)
 
 
-def fig_explain(base, contrib, pred, input_df, dark, top=None, typ=None):
-    """Clear step chart: start price -> each feature adds/removes -> final price."""
-    items = sorted(contrib.items(), key=lambda kv: -abs(kv[1]))
-    shown, rest = (items, 0.0) if top is None else (items[:top], sum(v for _, v in items[top:]))
-    labels, deltas = ["Starting price (average car)"], []
-    for f, v in shown:
-        cur = input_df[f].iloc[0] if f in input_df.columns else ""
-        tp = f"  · typical {fmt_val(typ[f])}" if typ and f in typ else ""
-        labels.append(f"{pretty(f)} (not entered){tp}" if (not isinstance(cur, str) and pd.isna(cur)) else f"{pretty(f)} = {fmt_val(cur)}{tp}")
-        deltas.append(v)
-    if abs(rest) > 0.5:
-        labels.append("All other features")
-        deltas.append(rest)
-    labels.append("Final predicted price")
+def fig_explain(base, contrib, pred, input_df, dark):
+    """Zero-baseline feature impact chart: starts at $0 and shows each entered feature's + / - effect."""
+    items = []
+    for f, v in contrib.items():
+        cur = input_df[f].iloc[0] if f in input_df.columns else np.nan
+        if not isinstance(cur, str) and pd.isna(cur):
+            continue
+        items.append((f, cur, float(v)))
 
-    starts, widths, colors, texts, path, run = [0.0], [base], ["#64748b"], [f"${base:,.0f}"], [base], base
-    for d in deltas:
-        starts.append(run if d >= 0 else run + d)
-        widths.append(abs(d))
-        colors.append("#10b981" if d >= 0 else "#f43f5e")
-        texts.append(f"{money(d)}  →  ${run + d:,.0f}" if abs(d) >= 0.5 else f"no effect  →  ${run:,.0f}")
-        run += d
-        path.append(run)
-    starts.append(0.0); widths.append(pred); colors.append("#0ea5e9"); texts.append(f"${pred:,.0f}"); path.append(pred)
+    items.sort(key=lambda x: abs(x[2]), reverse=True)
 
-    span = max(path) - min(path) or max(path) * 0.1
-    x0, x1 = min(path) - 0.35 * span, max(path) + 0.55 * span
-    fig = go.Figure(go.Bar(x=widths, base=starts, y=labels, orientation="h", marker_color=colors, text=texts,
-                           textposition="outside", cliponaxis=False, textfont=dict(size=14), width=0.62))
+    labels = [f"{pretty(f)} = {fmt_val(cur)}" for f, cur, _ in items] or ["No features entered"]
+    deltas = [v for _, _, v in items] or [0.0]
+    colors = ["#10b981" if d >= 0 else "#f43f5e" for d in deltas]
+    texts = [f"no effect" if abs(d) < 0.5 else f"{money(d)}" for d in deltas]
+
+    max_abs = max((abs(d) for d in deltas), default=1.0) or 1.0
+    pad = max_abs * 0.30
+
+    fig = go.Figure(
+        go.Bar(
+            x=deltas,
+            y=labels,
+            orientation="h",
+            marker_color=colors,
+            text=texts,
+            textposition="outside",
+            cliponaxis=False,
+            textfont=dict(size=14),
+            width=0.62,
+        )
+    )
+    fig.add_vline(x=0, line_width=1.6, line_dash="dash", line_color="#94a3b8")
     fig.update_yaxes(autorange="reversed", tickfont=dict(size=14))
-    fig.update_xaxes(range=[x0, x1], tickprefix="$", tickformat=",.0f", showgrid=True)
+    fig.update_xaxes(
+        range=[-max_abs - pad, max_abs + pad],
+        tickprefix="$",
+        tickformat=",.0f",
+        showgrid=True,
+        zeroline=False,
+    )
     fig.update_layout(showlegend=False)
-    return style(fig, dark, f"Why ${pred:,.0f}?", h=max(440, 44 * len(labels) + 120))
+    return style(fig, dark, f"Feature impact from $0 (Final predicted price: ${pred:,.0f})",
+                 h=max(420, 46 * len(labels) + 120))
 
 
 res = st.session_state.get("result")
@@ -512,7 +481,7 @@ if page == PAGES[0]:
             st.error("Prediction failed for these inputs. Please check the values.")
         else:
             with st.spinner("Calculating…"):
-                xai = contributions(bundle, df_in, float(p), bg, num_cols, cat_cols)
+                xai = contributions(bundle, df_in, float(p), bg, num_cols, cat_cols, order=REQUIRED + key_specs + other_specs)
             res = st.session_state["result"] = dict(
                 prediction=float(p), df=df_in, values=dict(vals), xai=xai,
                 missing=[c for c in key_specs if vals.get(c) in (None, "")])
@@ -542,14 +511,13 @@ elif page == PAGES[1]:
         st.info("Run a prediction first from **Predict Price**.")
         st.stop()
     base, contrib, method = res["xai"]
-    st.markdown(f'<div class="sec"><b>🔍 Why this price?</b><br><span style="font-size:13px;opacity:.8">'
-                f'Start from the average price of cars in the data. Each bar shows one feature of <b>your</b> car: '
-                f'<span style="color:#10b981">green</span> raised the price, '
-                f'<span style="color:#f43f5e">red</span> lowered it. The last bar is the final price.</span></div>',
+    st.markdown(f'<div class="sec"><b>🔍 Feature impact from $0</b><br><span style="font-size:13px;opacity:.8">'
+                f'No starting base bar is shown. '
+                f'<span style="color:#10b981">Green</span> = raised the price, '
+                f'<span style="color:#f43f5e">red</span> = lowered the price.</span></div>',
                 unsafe_allow_html=True)
-    typ = typical_values(list(res["df"].columns), bg, num_cols, cat_cols)
-    st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark, typ=typ), width="stretch")
-    st.caption("\"Average car\" = the average price the model gives to cars from its training data. Typical = the median value (or most common choice) in the training data. Each bar is the fair share of the price change caused by one feature of your car. Mileage includes mileage-per-year, and Year includes the car age. The price axis starts near the average price so changes are easy to see.")
+    st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark), width="stretch")
+    st.caption("Only the details you entered are shown, sorted from largest to smallest effect relative to $0.")
 
 # ============================== Page 3: Feature table ==============================
 else:
@@ -558,27 +526,27 @@ else:
         st.stop()
     base, contrib, method = res["xai"]
     input_df, pred = res["df"], res["prediction"]
-    typ = typical_values(list(input_df.columns), bg, num_cols, cat_cols)
     rows = []
-    for f, v in sorted(contrib.items(), key=lambda kv: -abs(kv[1])):
+    for f, v in contrib.items():
         cur = input_df[f].iloc[0] if f in input_df.columns else "—"
-        entered = isinstance(cur, str) or not pd.isna(cur)
-        label = f"{pretty(f)} = {fmt_val(cur)}" if entered else f"{pretty(f)} (not entered, typical value assumed)"
-        if abs(v) < 0.5:
+        label = f"{pretty(f)} = {fmt_val(cur)}"
+        if not isinstance(cur, str) and pd.isna(cur):
+            direction, effect, desc = "— Not entered", "—", f"{pretty(f)} was not entered, so it did not change the price"
+        elif abs(v) < 0.5:
             direction, effect, desc = "— No effect", "$0", f"{label} did not change the price"
         elif v > 0:
             direction, effect, desc = "↑ Increases", f"+${v:,.0f}", f"{label} added ${v:,.0f} to the price"
         else:
             direction, effect, desc = "↓ Decreases", f"-${abs(v):,.0f}", f"{label} removed ${abs(v):,.0f} from the price"
-        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Typical value": fmt_val(typ.get(f, "—")), "Direction": direction,
+        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Direction": direction,
                      "Effect on price": effect, "Description": desc, "_num": round(float(v), 2)})
     tbl = pd.DataFrame(rows)
     m1, m2, m3 = st.columns(3)
-    m1.metric("Starting price (average car)", f"${base:,.0f}")
-    m2.metric("Total effect of your features", money(sum(contrib.values())))
+    m1.metric("Price with nothing entered", f"${base:,.0f}")
+    m2.metric("Total effect of your details", money(sum(contrib.values())))
     m3.metric("Predicted price", f"${pred:,.0f}")
     st.markdown("#### Every feature and its effect")
-    st.caption("Each effect is the feature's fair share of the difference between the average price and your car's price. "
+    st.caption("Details are added one by one in the order of the form. Each effect is how much the price changed when that detail was added. "
                "Mileage includes mileage-per-year, and Year includes the car age.")
     st.dataframe(tbl.drop(columns="_num"), width="stretch", hide_index=True)
     csv = tbl.rename(columns={"_num": "Effect ($, number)"})
