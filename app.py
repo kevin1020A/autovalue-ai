@@ -192,6 +192,7 @@ def safe_predict(model, df):
 
 
 def contributions(bundle, input_df, prediction, bg, num, cat, order=None):
+    """Cumulative step-by-step build-up (used for Waterfall with Baseline)."""
     model = bundle["model"]
     cols = list(input_df.columns)
     cur = input_df.iloc[0].to_dict()
@@ -230,6 +231,51 @@ def contributions(bundle, input_df, prediction, bg, num, cat, order=None):
     for g, d in zip(steps, np.diff(preds)):
         contrib[g[0]] = float(d)
     return float(preds[0]), contrib, "Step-by-step build-up"
+
+
+def standalone_contributions(bundle, input_df, prediction, bg, num, cat, order=None):
+    """Leave-one-out impact: how much each feature ALONE changes the predicted price."""
+    model = bundle["model"]
+    cols = list(input_df.columns)
+    cur = input_df.iloc[0].to_dict()
+
+    groups, used = [], set()
+    for main, derived in (("year", "car_age"), ("mileage", "mileage_per_year")):
+        if main in cols and derived in cols:
+            groups.append((main, [main, derived]))
+            used |= {main, derived}
+    groups += [(c, [c]) for c in cols if c not in used]
+    rank = {c: i for i, c in enumerate(order or [])}
+    groups.sort(key=lambda g: rank.get(g[0], 10 ** 6))
+
+    def entered(g):
+        v = cur[g[0]]
+        return not (v is None or (not isinstance(v, str) and pd.isna(v)))
+
+    active_groups = [g for g in groups if entered(g)]
+    rows = []
+    for g in active_groups:
+        row = dict(cur)
+        for c in g[1]:
+            row[c] = np.nan
+        rows.append(row)
+
+    contrib = {g[0]: 0.0 for g in groups}
+    if not rows:
+        return contrib
+
+    df = pd.DataFrame(rows)[cols]
+    for c in cols:
+        if is_numeric(c, bg, num, cat):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        else:
+            df[c] = df[c].map(lambda x: str(x) if pd.notna(x) else np.nan)
+
+    preds_without = safe_predict(model, df)
+    for g, p_without in zip(active_groups, preds_without):
+        if np.isfinite(p_without):
+            contrib[g[0]] = float(prediction - p_without)
+    return contrib
 
 
 # ============================== Charts ==============================
@@ -387,50 +433,83 @@ def model_info():
     return str(name), (float(r2) if r2 is not None else None)
 
 
-def fig_explain(base, contrib, pred, input_df, dark):
-    """Zero-baseline feature impact chart: starts at $0 and shows each entered feature's + / - effect."""
-    items = []
+def fig_waterfall_with_baseline(base, contrib, pred, input_df, dark):
+    """Full Waterfall: starts at Baseline and shows ALL features ending at the exact final price."""
+    labels = ["Starting price (avg car)"]
+    deltas = []
     for f, v in contrib.items():
+        cur = input_df[f].iloc[0] if f in input_df.columns else np.nan
+        val_txt = "not entered" if (not isinstance(cur, str) and pd.isna(cur)) else fmt_val(cur)
+        labels.append(f"{pretty(f)} = {val_txt}")
+        deltas.append(float(v))
+    labels.append("Final predicted price")
+
+    starts, widths, colors, texts, path, run = [0.0], [base], ["#64748b"], [f"${base:,.0f}"], [base], base
+    for d in deltas:
+        starts.append(run if d >= 0 else run + d)
+        widths.append(abs(d))
+        colors.append("#10b981" if d >= 0 else "#f43f5e")
+        texts.append(f"{money(d)}  →  ${run + d:,.0f}" if abs(d) >= 0.5 else f"no effect  →  ${run:,.0f}")
+        run += d
+        path.append(run)
+
+    starts.append(0.0)
+    widths.append(pred)
+    colors.append("#0ea5e9")
+    texts.append(f"${pred:,.0f}")
+    path.append(pred)
+
+    span = max(path) - min(path) or max(path) * 0.1
+    x0, x1 = max(0, min(path) - 0.25 * span), max(path) + 0.55 * span
+
+    fig = go.Figure(
+        go.Bar(
+            x=widths, base=starts, y=labels, orientation="h",
+            marker_color=colors, text=texts, textposition="outside",
+            cliponaxis=False, textfont=dict(size=13), width=0.62,
+        )
+    )
+    fig.update_yaxes(autorange="reversed", tickfont=dict(size=13))
+    fig.update_xaxes(range=[x0, x1], tickprefix="$", tickformat=",.0f", showgrid=True)
+    fig.update_layout(showlegend=False)
+    return style(fig, dark, f"How every feature builds up to ${pred:,.0f}",
+                 h=max(500, 40 * len(labels) + 120))
+
+
+def fig_standalone(standalone_contrib, pred, input_df, dark):
+    """Standalone leave-one-out chart: shows how much each feature ALONE adds/removes (no baseline bar)."""
+    items = []
+    for f, v in standalone_contrib.items():
         cur = input_df[f].iloc[0] if f in input_df.columns else np.nan
         if not isinstance(cur, str) and pd.isna(cur):
             continue
         items.append((f, cur, float(v)))
 
     items.sort(key=lambda x: abs(x[2]), reverse=True)
-
     labels = [f"{pretty(f)} = {fmt_val(cur)}" for f, cur, _ in items] or ["No features entered"]
     deltas = [v for _, _, v in items] or [0.0]
     colors = ["#10b981" if d >= 0 else "#f43f5e" for d in deltas]
-    texts = [f"no effect" if abs(d) < 0.5 else f"{money(d)}" for d in deltas]
+    texts = ["no effect" if abs(d) < 0.5 else f"{money(d)}" for d in deltas]
 
     max_abs = max((abs(d) for d in deltas), default=1.0) or 1.0
     pad = max_abs * 0.30
 
     fig = go.Figure(
         go.Bar(
-            x=deltas,
-            y=labels,
-            orientation="h",
-            marker_color=colors,
-            text=texts,
-            textposition="outside",
-            cliponaxis=False,
-            textfont=dict(size=14),
-            width=0.62,
+            x=deltas, y=labels, orientation="h",
+            marker_color=colors, text=texts, textposition="outside",
+            cliponaxis=False, textfont=dict(size=14), width=0.62,
         )
     )
     fig.add_vline(x=0, line_width=1.6, line_dash="dash", line_color="#94a3b8")
     fig.update_yaxes(autorange="reversed", tickfont=dict(size=14))
     fig.update_xaxes(
         range=[-max_abs - pad, max_abs + pad],
-        tickprefix="$",
-        tickformat=",.0f",
-        showgrid=True,
-        zeroline=False,
+        tickprefix="$", tickformat=",.0f", showgrid=True, zeroline=False,
     )
     fig.update_layout(showlegend=False)
-    return style(fig, dark, f"Feature impact from $0 (Final predicted price: ${pred:,.0f})",
-                 h=max(420, 46 * len(labels) + 120))
+    return style(fig, dark, f"Standalone effect of each feature (Final price: ${pred:,.0f})",
+                 h=max(420, 44 * len(labels) + 120))
 
 
 res = st.session_state.get("result")
@@ -481,9 +560,11 @@ if page == PAGES[0]:
             st.error("Prediction failed for these inputs. Please check the values.")
         else:
             with st.spinner("Calculating…"):
-                xai = contributions(bundle, df_in, float(p), bg, num_cols, cat_cols, order=REQUIRED + key_specs + other_specs)
+                order = REQUIRED + key_specs + other_specs
+                xai = contributions(bundle, df_in, float(p), bg, num_cols, cat_cols, order=order)
+                standalone = standalone_contributions(bundle, df_in, float(p), bg, num_cols, cat_cols, order=order)
             res = st.session_state["result"] = dict(
-                prediction=float(p), df=df_in, values=dict(vals), xai=xai,
+                prediction=float(p), df=df_in, values=dict(vals), xai=xai, standalone=standalone,
                 missing=[c for c in key_specs if vals.get(c) in (None, "")])
 
     st.markdown("---")
@@ -511,13 +592,34 @@ elif page == PAGES[1]:
         st.info("Run a prediction first from **Predict Price**.")
         st.stop()
     base, contrib, method = res["xai"]
-    st.markdown(f'<div class="sec"><b>🔍 Feature impact from $0</b><br><span style="font-size:13px;opacity:.8">'
-                f'No starting base bar is shown. '
-                f'<span style="color:#10b981">Green</span> = raised the price, '
-                f'<span style="color:#f43f5e">red</span> = lowered the price.</span></div>',
-                unsafe_allow_html=True)
-    st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark), width="stretch")
-    st.caption("Only the details you entered are shown, sorted from largest to smallest effect relative to $0.")
+    standalone = res.get("standalone", {})
+
+    mode = st.radio(
+        "Chart mode",
+        ["Standalone impact (each feature alone)", "Cumulative Waterfall (with Baseline)"],
+        horizontal=True,
+    )
+
+    if mode == "Standalone impact (each feature alone)":
+        st.markdown(
+            '<div class="sec"><b>🔍 Standalone effect of each feature</b><br>'
+            '<span style="font-size:13px;opacity:.8">Each bar shows how much that single detail alone '
+            'raises (<span style="color:#10b981">green</span>) or lowers (<span style="color:#f43f5e">red</span>) '
+            'the predicted price compared to leaving it empty. Order of fields does not affect these numbers.</span></div>',
+            unsafe_allow_html=True,
+        )
+        st.plotly_chart(fig_standalone(standalone, res["prediction"], res["df"], dark), width="stretch")
+        st.caption(f"No starting baseline bar is shown. Final predicted price for this car is ${res['prediction']:,.0f}.")
+    else:
+        st.markdown(
+            '<div class="sec"><b>🔍 How every feature builds up to the final price</b><br>'
+            '<span style="font-size:13px;opacity:.8">Starts from the average baseline price, then adds every feature '
+            'step by step (<span style="color:#10b981">green</span> = raised, '
+            '<span style="color:#f43f5e">red</span> = lowered) until it reaches the final price.</span></div>',
+            unsafe_allow_html=True,
+        )
+        st.plotly_chart(fig_waterfall_with_baseline(base, contrib, res["prediction"], res["df"], dark), width="stretch")
+        st.caption("All features are shown in the same order as the form, ending at the exact predicted price.")
 
 # ============================== Page 3: Feature table ==============================
 else:
@@ -525,30 +627,33 @@ else:
         st.info("Run a prediction first from **Predict Price**.")
         st.stop()
     base, contrib, method = res["xai"]
+    standalone = res.get("standalone", {})
     input_df, pred = res["df"], res["prediction"]
     rows = []
     for f, v in contrib.items():
+        s_val = standalone.get(f, 0.0)
         cur = input_df[f].iloc[0] if f in input_df.columns else "—"
-        label = f"{pretty(f)} = {fmt_val(cur)}"
         if not isinstance(cur, str) and pd.isna(cur):
-            direction, effect, desc = "— Not entered", "—", f"{pretty(f)} was not entered, so it did not change the price"
-        elif abs(v) < 0.5:
-            direction, effect, desc = "— No effect", "$0", f"{label} did not change the price"
-        elif v > 0:
-            direction, effect, desc = "↑ Increases", f"+${v:,.0f}", f"{label} added ${v:,.0f} to the price"
+            direction, cum_txt, solo_txt = "— Not entered", "—", "—"
         else:
-            direction, effect, desc = "↓ Decreases", f"-${abs(v):,.0f}", f"{label} removed ${abs(v):,.0f} from the price"
-        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Direction": direction,
-                     "Effect on price": effect, "Description": desc, "_num": round(float(v), 2)})
+            direction = "— No effect" if abs(s_val) < 0.5 else ("↑ Increases" if s_val > 0 else "↓ Decreases")
+            cum_txt = "$0" if abs(v) < 0.5 else money(v)
+            solo_txt = "$0" if abs(s_val) < 0.5 else money(s_val)
+        rows.append({
+            "Feature": pretty(f),
+            "Your value": fmt_val(cur),
+            "Direction": direction,
+            "Standalone effect (alone)": solo_txt,
+            "Cumulative effect (Waterfall)": cum_txt,
+            "_num": round(float(s_val), 2),
+        })
     tbl = pd.DataFrame(rows)
     m1, m2, m3 = st.columns(3)
-    m1.metric("Price with nothing entered", f"${base:,.0f}")
-    m2.metric("Total effect of your details", money(sum(contrib.values())))
+    m1.metric("Starting price (avg car)", f"${base:,.0f}")
+    m2.metric("Total cumulative effect", money(sum(contrib.values())))
     m3.metric("Predicted price", f"${pred:,.0f}")
     st.markdown("#### Every feature and its effect")
-    st.caption("Details are added one by one in the order of the form. Each effect is how much the price changed when that detail was added. "
-               "Mileage includes mileage-per-year, and Year includes the car age.")
     st.dataframe(tbl.drop(columns="_num"), width="stretch", hide_index=True)
-    csv = tbl.rename(columns={"_num": "Effect ($, number)"})
+    csv = tbl.rename(columns={"_num": "Standalone effect ($, number)"})
     st.download_button("⬇️ Download table (CSV)", csv.to_csv(index=False).encode("utf-8"),
                        file_name="autoval_feature_impacts.csv", mime="text/csv")
