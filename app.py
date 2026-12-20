@@ -190,8 +190,6 @@ def build_input_df(values, features, bg, num, cat):
         for c in features:
             if is_numeric(c, bg, num, cat):
                 df[c] = pd.to_numeric(df[c], errors="coerce")
-                if df[c].isna().all():
-                    df[c] = float(default_for(c, bg, True))
             else:
                 df[c] = df[c].astype(str)
                 df.loc[df[c].isin(BAD), c] = np.nan
@@ -306,21 +304,8 @@ CAT_OPTS = {c: known_categories(model, bundle, bg, c) for c in fields if not NUM
 
 
 def initial(col):
-    v = default_for(col, bg, NUM[col])
-    if col == "make_name" and make_options and str(v) not in make_options:
-        v = "Mercedes-Benz" if "Mercedes-Benz" in make_options else make_options[0]
-    if not NUM[col]:
-        opts = CAT_OPTS.get(col) or (make_options if col == "make_name" else [])
-        if opts and str(v) not in opts:
-            mapped = {"1.0": "True", "0.0": "False", "1": "True", "0": "False"}.get(str(v))
-            if mapped in opts:
-                v = mapped
-            else:
-                m = default_for(col, bg, False) if col not in DEFAULTS else None
-                v = m if m in opts else opts[0]
-    if col == "year":
-        return int(v)
-    return float(v) if NUM[col] else str(v)
+    """Every field starts empty: numbers blank, choices unselected. The user decides."""
+    return None
 
 
 def reset_fields(overrides=None):
@@ -406,11 +391,11 @@ def field(col, help=None):
     if help:
         kw["help"] = help
     if NUM[col]:
-        st.number_input(pretty(col), **kw)
+        st.number_input(pretty(col), value=None, placeholder="Not entered", **kw)
     elif CAT_OPTS.get(col) and len(CAT_OPTS[col]) <= 60:
         if st.session_state[k] not in CAT_OPTS[col]:
-            st.session_state[k] = CAT_OPTS[col][0]
-        st.selectbox(pretty(col), CAT_OPTS[col], **kw)
+            st.session_state[k] = None
+        st.selectbox(pretty(col), CAT_OPTS[col], index=None, placeholder="Not selected", **kw)
     else:
         st.text_input(pretty(col), **kw)
 
@@ -429,7 +414,7 @@ def fig_explain(base, contrib, pred, input_df, dark, top=None):
     labels, deltas = ["Starting price (average car)"], []
     for f, v in shown:
         cur = input_df[f].iloc[0] if f in input_df.columns else ""
-        labels.append(f"{pretty(f)} = {fmt_val(cur)}")
+        labels.append(f"{pretty(f)} (not entered)" if (not isinstance(cur, str) and pd.isna(cur)) else f"{pretty(f)} = {fmt_val(cur)}")
         deltas.append(v)
     if abs(rest) > 0.5:
         labels.append("All other features")
@@ -462,28 +447,28 @@ res = st.session_state.get("result")
 if page == PAGES[0]:
     st.markdown("### Vehicle details")
     c1, c2, c3 = st.columns(3)
-    c1.number_input("Year (Required)", min_value=1950, max_value=2026, step=1, key="field_year")
-    c2.number_input("Mileage (Required)", min_value=0.0, max_value=1_000_000.0, step=1000.0, key="field_mileage")
+    c1.number_input("Year (Required)", min_value=1950, max_value=2026, step=1, value=None, placeholder="e.g. 2019", key="field_year")
+    c2.number_input("Mileage (Required)", min_value=0.0, max_value=1_000_000.0, step=1000.0, value=None, placeholder="e.g. 45000", key="field_mileage")
     with c3:
         if make_options:
             if st.session_state["field_make_name"] not in make_options:
-                st.session_state["field_make_name"] = initial("make_name")
-            st.selectbox("Make (Required)", make_options, key="field_make_name")
+                st.session_state["field_make_name"] = None
+            st.selectbox("Make (Required)", make_options, index=None, placeholder="Select make", key="field_make_name")
         else:
             st.text_input("Make (Required)", key="field_make_name")
 
     if key_specs:
         st.markdown("#### ⭐ Key specs")
-        st.caption("These affect the price the most. Please enter them for an accurate estimate.")
+        st.caption("These affect the price the most. If you leave one empty, the model assumes a typical value for it.")
         kc = st.columns(3)
         for i, c in enumerate(key_specs):
             with kc[i % 3]:
                 field(c, help=IMPORTANT[c])
-                if c not in st.session_state["touched"]:
-                    st.caption("⚠️ Default value. Please confirm or change it.")
+                if st.session_state.get(f"field_{c}") in (None, ""):
+                    st.caption("⚠️ Not entered yet")
 
     if other_specs:
-        with st.expander("⚙️ More specs (optional, realistic defaults applied)", expanded=False):
+        with st.expander("⚙️ More specs (optional, leave empty if unknown)", expanded=False):
             oc = st.columns(3)
             for i, c in enumerate(other_specs):
                 with oc[i % 3]:
@@ -491,6 +476,10 @@ if page == PAGES[0]:
 
     if st.button("🚀 Predict Price", type="primary", width="stretch"):
         vals = current_values()
+        req_missing = [pretty(c) for c in REQUIRED if vals.get(c) in (None, "")]
+        if req_missing:
+            st.error(f"Please enter: **{', '.join(req_missing)}** before predicting.")
+            st.stop()
         df_in = build_input_df(vals, features, bg, num_cols, cat_cols)
         p = safe_predict(model, df_in)[0]
         if np.isnan(p):
@@ -500,7 +489,7 @@ if page == PAGES[0]:
                 xai = contributions(bundle, df_in, float(p), bg, num_cols, cat_cols)
             res = st.session_state["result"] = dict(
                 prediction=float(p), df=df_in, values=dict(vals), xai=xai,
-                missing=[c for c in key_specs if c not in st.session_state["touched"]])
+                missing=[c for c in key_specs if vals.get(c) in (None, "")])
 
     st.markdown("---")
     if res is None:
@@ -515,7 +504,7 @@ if page == PAGES[0]:
                     f'<div class="n">Model: {name}{r2_txt}</div></div>', unsafe_allow_html=True)
         if res["missing"]:
             names = ", ".join(pretty(c) for c in res["missing"])
-            st.warning(f"⚠️ You did not enter: **{names}**. Default values were used, so this estimate may be "
+            st.warning(f"⚠️ You did not enter: **{names}**. These were left empty, so the model assumed typical values and the estimate may be "
                        f"less accurate. Fill them in and press Predict again.")
             with st.expander("Why are these important?"):
                 for c in res["missing"]:
@@ -545,7 +534,8 @@ else:
     rows = []
     for f, v in sorted(contrib.items(), key=lambda kv: -abs(kv[1])):
         cur = input_df[f].iloc[0] if f in input_df.columns else "—"
-        label = f"{pretty(f)} = {fmt_val(cur)}"
+        entered = isinstance(cur, str) or not pd.isna(cur)
+        label = f"{pretty(f)} = {fmt_val(cur)}" if entered else f"{pretty(f)} (not entered, typical value assumed)"
         if abs(v) < 0.5:
             direction, effect, desc = "— No effect", "$0", f"{label} did not change the price"
         elif v > 0:
