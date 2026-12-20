@@ -206,7 +206,7 @@ def safe_predict(model, df):
 
 
 def typical_values(cols, bg, num, cat):
-    """A genuinely typical car: median of numeric columns, most common value of categorical ones."""
+    """A typical car: median of numeric columns, most common value of categorical ones (fallback only)."""
     vals = {}
     for c in cols:
         numeric = is_numeric(c, bg, num, cat)
@@ -223,57 +223,55 @@ def typical_values(cols, bg, num, cat):
     return vals
 
 
-def merge_engineered(contrib):
-    """car_age belongs to year, mileage_per_year belongs to mileage: show one effect for each."""
-    out = dict(contrib)
-    for derived, source in (("car_age", "year"), ("mileage_per_year", "mileage")):
-        if derived in out and source in out:
-            out[source] += out.pop(derived)
-    return out
-
-
-def contributions(bundle, input_df, prediction, bg, num, cat):
-    """Attribution per feature. SHAP for tree models, else order-averaged marginal attribution."""
-    model, pre = bundle["model"], bundle.get("preprocessor")
-    base_default = float(bundle.get("baseline_price", prediction))
-    try:
-        import shap
-        est = model.named_steps.get("model", model) if hasattr(model, "named_steps") else model
-        tree = est.__class__.__name__.lower().startswith(
-            ("xgb", "lgbm", "catboost", "randomforest", "extratrees", "histgradient"))
-        if pre is not None and tree:
-            X = pre.transform(input_df)
-            names = list(pre.get_feature_names_out()) if hasattr(pre, "get_feature_names_out") else []
-            ex = shap.TreeExplainer(est)
-            vals = np.asarray(ex.shap_values(X))[0]
-            grouped = {c: 0.0 for c in input_df.columns}
-            for n, v in zip(names, vals):
-                clean = n.split("__")[-1]
-                tgt = next((c for c in input_df.columns if clean == c or clean.startswith(c + "_")), clean)
-                grouped[tgt] = grouped.get(tgt, 0.0) + float(v)
-            return float(np.asarray(ex.expected_value).reshape(-1)[0]), merge_engineered(grouped), "SHAP TreeExplainer"
-    except Exception:
-        pass
-
+def contributions(bundle, input_df, prediction, bg, num, cat, n_perm=40):
+    """Per-feature effect on the price (Shapley sampling).
+    Start from real cars of the training sample, switch features to YOUR car's values one by one in a random
+    order, and record how much the price moves each time. Averaging over many random orders and starting cars
+    gives each feature's fair share, and the shares add up exactly to (your price - average price)."""
+    model = bundle["model"]
     cols = list(input_df.columns)
-    ref_vals = typical_values(cols, bg, num, cat)
-    ref = build_input_df(ref_vals, cols, bg, num, cat).iloc[0].to_dict()
     cur = input_df.iloc[0].to_dict()
 
-    def states(order):
-        rows, s = [dict(ref)], dict(ref)
-        for c in order:
-            s = {**s, c: cur[c]}
-            rows.append(s)
-        return pd.DataFrame(rows)
+    groups, used = [], set()
+    for main, derived in (("year", "car_age"), ("mileage", "mileage_per_year")):
+        if main in cols and derived in cols:  # engineered columns move together with their source
+            groups.append((main, [main, derived]))
+            used |= {main, derived}
+    groups += [(c, [c]) for c in cols if c not in used]
 
-    fwd, rev = states(cols), states(cols[::-1])
-    p_f, p_r = safe_predict(model, fwd), safe_predict(model, rev)
-    if np.isnan(p_f).any() or np.isnan(p_r).any():
-        return base_default, {c: 0.0 for c in cols}, "Fallback (no attribution)"
-    d_f = dict(zip(cols, np.diff(p_f)))
-    d_r = dict(zip(cols[::-1], np.diff(p_r)))
-    return float(p_f[0]), merge_engineered({c: (d_f[c] + d_r[c]) / 2 for c in cols}), "Order-averaged marginal attribution"
+    if isinstance(bg, pd.DataFrame) and len(bg) > 0 and set(cols) <= set(bg.columns):
+        pool = bg[cols].reset_index(drop=True)
+    else:
+        pool = build_input_df(typical_values(cols, bg, num, cat), cols, bg, num, cat)
+
+    rng = np.random.default_rng(42)  # same inputs -> same explanation
+    starts = rng.integers(0, len(pool), n_perm)
+    rows, orders = [], []
+    for k in range(n_perm):
+        state = pool.iloc[int(starts[k])].to_dict()
+        rows.append(dict(state))
+        order = rng.permutation(len(groups))
+        orders.append(order)
+        for gi in order:
+            for c in groups[gi][1]:
+                state[c] = cur[c]
+            rows.append(dict(state))
+    df = pd.DataFrame(rows)[cols]
+    for c in cols:
+        if is_numeric(c, bg, num, cat):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        else:
+            df[c] = df[c].map(lambda x: str(x) if pd.notna(x) else np.nan)
+
+    preds = safe_predict(model, df)
+    if np.isnan(preds).any():
+        return float(bundle.get("baseline_price", prediction)), {g[0]: 0.0 for g in groups}, "Fallback (no attribution)"
+    preds = preds.reshape(n_perm, len(groups) + 1)
+    contrib = {g[0]: 0.0 for g in groups}
+    for k in range(n_perm):
+        for pos, gi in enumerate(orders[k]):
+            contrib[groups[gi][0]] += float(preds[k, pos + 1] - preds[k, pos]) / n_perm
+    return float(preds[:, 0].mean()), contrib, f"Shapley sampling ({n_perm} random orders)"
 
 
 # ============================== Charts ==============================
@@ -339,6 +337,9 @@ def reset_fields(overrides=None):
         st.session_state[k] = int(v) if c == "year" else (float(v) if NUM.get(c, True) else str(v))
 
 
+for c in fields:  # re-save every run so values survive page switches
+    if f"field_{c}" in st.session_state:
+        st.session_state[f"field_{c}"] = st.session_state[f"field_{c}"]
 for c in fields:
     if f"field_{c}" not in st.session_state:
         st.session_state[f"field_{c}"] = initial(c)
@@ -421,11 +422,11 @@ def model_info():
     return str(name), (float(r2) if r2 is not None else None)
 
 
-def fig_explain(base, contrib, pred, input_df, dark, top=10):
+def fig_explain(base, contrib, pred, input_df, dark, top=None):
     """Clear step chart: start price -> each feature adds/removes -> final price."""
     items = sorted(contrib.items(), key=lambda kv: -abs(kv[1]))
-    shown, rest = items[:top], sum(v for _, v in items[top:])
-    labels, deltas = ["Starting price (typical car)"], []
+    shown, rest = (items, 0.0) if top is None else (items[:top], sum(v for _, v in items[top:]))
+    labels, deltas = ["Starting price (average car)"], []
     for f, v in shown:
         cur = input_df[f].iloc[0] if f in input_df.columns else ""
         labels.append(f"{pretty(f)} = {fmt_val(cur)}")
@@ -440,7 +441,7 @@ def fig_explain(base, contrib, pred, input_df, dark, top=10):
         starts.append(run if d >= 0 else run + d)
         widths.append(abs(d))
         colors.append("#10b981" if d >= 0 else "#f43f5e")
-        texts.append(f"{money(d)}  →  ${run + d:,.0f}")
+        texts.append(f"{money(d)}  →  ${run + d:,.0f}" if abs(d) >= 0.5 else f"no effect  →  ${run:,.0f}")
         run += d
         path.append(run)
     starts.append(0.0); widths.append(pred); colors.append("#0ea5e9"); texts.append(f"${pred:,.0f}"); path.append(pred)
@@ -452,7 +453,7 @@ def fig_explain(base, contrib, pred, input_df, dark, top=10):
     fig.update_yaxes(autorange="reversed", tickfont=dict(size=14))
     fig.update_xaxes(range=[x0, x1], tickprefix="$", tickformat=",.0f", showgrid=True)
     fig.update_layout(showlegend=False)
-    return style(fig, dark, f"Why ${pred:,.0f}?", h=max(440, 54 * len(labels) + 120))
+    return style(fig, dark, f"Why ${pred:,.0f}?", h=max(440, 44 * len(labels) + 120))
 
 
 res = st.session_state.get("result")
@@ -527,12 +528,12 @@ elif page == PAGES[1]:
         st.stop()
     base, contrib, method = res["xai"]
     st.markdown(f'<div class="sec"><b>🔍 Why this price?</b><br><span style="font-size:13px;opacity:.8">'
-                f'Start from the price of a typical car. Each bar shows one feature of <b>your</b> car: '
+                f'Start from the average price of cars in the data. Each bar shows one feature of <b>your</b> car: '
                 f'<span style="color:#10b981">green</span> raised the price, '
                 f'<span style="color:#f43f5e">red</span> lowered it. The last bar is the final price.</span></div>',
                 unsafe_allow_html=True)
     st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark), width="stretch")
-    st.caption("\"Typical car\" = the median specs of the cars the model was trained on. Each bar compares your car with that typical car. Mileage includes mileage-per-year, and Year includes the car age. The price axis starts near the typical price so changes are easy to see.")
+    st.caption("\"Average car\" = the average price the model gives to cars from its training data. Each bar is the fair share of the price change caused by one feature of your car. Mileage includes mileage-per-year, and Year includes the car age. The price axis starts near the average price so changes are easy to see.")
 
 # ============================== Page 3: Feature table ==============================
 else:
@@ -544,17 +545,24 @@ else:
     rows = []
     for f, v in sorted(contrib.items(), key=lambda kv: -abs(kv[1])):
         cur = input_df[f].iloc[0] if f in input_df.columns else "—"
-        verb = "added" if v >= 0 else "removed"
-        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Effect on price ($)": round(float(v), 2),
-                     "Description": f"{pretty(f)} = {fmt_val(cur)} {verb} ${abs(v):,.0f} {'to' if v >= 0 else 'from'} the price"})
+        label = f"{pretty(f)} = {fmt_val(cur)}"
+        if abs(v) < 0.5:
+            direction, effect, desc = "— No effect", "$0", f"{label} did not change the price"
+        elif v > 0:
+            direction, effect, desc = "↑ Increases", f"+${v:,.0f}", f"{label} added ${v:,.0f} to the price"
+        else:
+            direction, effect, desc = "↓ Decreases", f"-${abs(v):,.0f}", f"{label} removed ${abs(v):,.0f} from the price"
+        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Direction": direction,
+                     "Effect on price": effect, "Description": desc, "_num": round(float(v), 2)})
     tbl = pd.DataFrame(rows)
     m1, m2, m3 = st.columns(3)
-    m1.metric("Starting price (typical car)", f"${base:,.0f}")
-    m2.metric("Total effect of features", money(sum(contrib.values())))
+    m1.metric("Starting price (average car)", f"${base:,.0f}")
+    m2.metric("Total effect of your features", money(sum(contrib.values())))
     m3.metric("Predicted price", f"${pred:,.0f}")
     st.markdown("#### Every feature and its effect")
-    st.caption("Effects are measured against a typical car (median specs of the training data). Mileage includes mileage-per-year, and Year includes the car age.")
-    st.dataframe(tbl, width="stretch", hide_index=True,
-                 column_config={"Effect on price ($)": st.column_config.NumberColumn(format="%+.0f")})
-    st.download_button("⬇️ Download table (CSV)", tbl.to_csv(index=False).encode("utf-8"),
+    st.caption("Each effect is the feature's fair share of the difference between the average price and your car's price. "
+               "Mileage includes mileage-per-year, and Year includes the car age.")
+    st.dataframe(tbl.drop(columns="_num"), width="stretch", hide_index=True)
+    csv = tbl.rename(columns={"_num": "Effect ($, number)"})
+    st.download_button("⬇️ Download table (CSV)", csv.to_csv(index=False).encode("utf-8"),
                        file_name="autoval_feature_impacts.csv", mime="text/csv")
