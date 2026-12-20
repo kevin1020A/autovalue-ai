@@ -29,14 +29,6 @@ DEFAULTS = {
 }
 NUMERIC_HINTS = set(DEFAULTS) | ENGINEERED
 
-PRESETS = {
-    "🏎️ Luxury Sedan": {},
-    "🚙 Family SUV": {"make_name": "Toyota", "model_name": "RAV4", "body_type": "SUV", "wheel_system": "AWD",
-                      "year": 2020, "mileage": 38000.0, "horsepower": 203.0, "maximum_seating": 5.0},
-    "🚗 Economy Hatch": {"make_name": "Honda", "model_name": "Civic", "body_type": "Hatchback",
-                         "wheel_system": "FWD", "year": 2017, "mileage": 78000.0, "horsepower": 158.0},
-}
-
 for k, v in {"dark": True, "scenarios": [], "touched": set(), "result": None}.items():
     st.session_state.setdefault(k, v)
 
@@ -213,15 +205,6 @@ def safe_predict(model, df):
         return np.full(len(df), np.nan)
 
 
-def sweep(model, df, col, values):
-    """Batch-predict the current row while varying one column (fast, one model call)."""
-    rep = pd.concat([df] * len(values), ignore_index=True)
-    rep[col] = list(values)
-    if col in ("year", "mileage") and {"car_age", "mileage_per_year"} <= set(rep.columns):
-        add_engineered(rep)
-    return safe_predict(model, rep)
-
-
 def contributions(bundle, input_df, prediction, bg, num, cat):
     """Attribution per feature. SHAP for tree models, else order-averaged marginal attribution."""
     model, pre = bundle["model"], bundle.get("preprocessor")
@@ -273,41 +256,6 @@ def style(fig, dark, title, h=420):
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=10, r=20, t=60, b=10),
         font=dict(size=13), hoverlabel=dict(font_size=13))
     return fig
-
-
-def fig_makes(model, df, makes, sel, dark):
-    names = list(dict.fromkeys([sel] + makes[:14]))[:12]
-    p = sweep(model, df, "make_name", names)
-    d = sorted([(n, v) for n, v in zip(names, p) if not np.isnan(v)], key=lambda t: t[1])
-    fig = go.Figure(go.Bar(
-        x=[v for _, v in d], y=[n for n, _ in d], orientation="h",
-        marker_color=["#0ea5e9" if n == sel else "#64748b" for n, _ in d],
-        text=[f"${v:,.0f}" for _, v in d], textposition="outside"))
-    fig.update_xaxes(tickprefix="$", tickformat=",.0f")
-    return style(fig, dark, "Estimated Price by Make (same specs)")
-
-
-def fig_curve(x, y, cur_x, cur_y, title, xlab, dark, fmt=",.0f"):
-    fig = go.Figure(go.Scatter(x=x, y=y, mode="lines+markers", fill="tozeroy", line=dict(color="#0ea5e9", width=3),
-                               fillcolor="rgba(14,165,233,.12)", name="Estimate"))
-    fig.add_trace(go.Scatter(x=[cur_x], y=[cur_y], mode="markers", name="Your car",
-                             marker=dict(size=14, color="#f59e0b", line=dict(width=2, color="white"))))
-    fig.update_yaxes(tickprefix="$", tickformat=",.0f", rangemode="tozero")
-    fig.update_xaxes(title=xlab, tickformat=fmt)
-    return style(fig, dark, title)
-
-
-def fig_range(pred, lo, hi, ask, dark):
-    fig = go.Figure()
-    fig.add_trace(go.Bar(x=[hi - lo], y=[""], base=[lo], orientation="h", marker_color="rgba(14,165,233,.35)",
-                         name="Fair range", hovertemplate=f"${lo:,.0f} – ${hi:,.0f}<extra></extra>"))
-    fig.add_vline(x=pred, line=dict(color="#0ea5e9", width=4), annotation_text="Estimate")
-    if ask:
-        fig.add_vline(x=ask, line=dict(color="#f59e0b", width=3, dash="dash"), annotation_text="Asking",
-                      annotation_position="bottom")
-    fig.update_xaxes(tickprefix="$", tickformat=",.0f", range=[min(lo, ask or lo) * 0.85, max(hi, ask or hi) * 1.1])
-    fig.update_layout(showlegend=False)
-    return style(fig, dark, "Fair Price Range", h=190)
 
 
 # ============================== Load model & state ==============================
@@ -369,33 +317,25 @@ for c in fields:
         st.session_state[f"field_{c}"] = initial(c)
 st.session_state.setdefault("asking", 0.0)
 
-# ============================== Sidebar ==============================
+# ============================== Sidebar (3 pages only) ==============================
+PAGES = ["💰 Predict Price", "🔍 Explainable AI · Graph", "📋 Explainable AI · Feature Table"]
 with st.sidebar:
-    st.markdown('<p class="brand-title">🚘 AutoVal AI</p><p class="brand-sub">PREMIUM · INTELLIGENT VALUATION</p>',
+    st.markdown('<p class="brand-title">🚘 AutoVal AI</p><p class="brand-sub">INTELLIGENT CAR VALUATION</p>',
                 unsafe_allow_html=True)
-    st.markdown("**Quick presets**")
-    for name, ov in PRESETS.items():
-        st.button(name, use_container_width=True, key=f"pre_{name}", on_click=reset_fields, args=(ov,))
-    st.markdown("---")
-    st.number_input("💵 Asking price (optional)", min_value=0.0, step=500.0, key="asking",
-                    help="Enter a seller's price to get a deal verdict.")
+    page = st.radio("Workspace", PAGES, label_visibility="collapsed")
     st.markdown("---")
     st.session_state["dark"] = st.toggle("Dark Mode", value=st.session_state["dark"])
-    st.button("↺ Reset all specs", use_container_width=True, on_click=reset_fields)
+    st.button("↺ Reset all specs", width="stretch", on_click=reset_fields)
 
 dark = st.session_state["dark"]
 apply_theme(dark)
 
 st.markdown(f"""<div class="hero"><img src="{HERO}" alt="car"/><div class="ov">
 <div class="badge">MACHINE LEARNING · EXPLAINABLE VALUATION</div><h1>AutoVal AI</h1>
-<p>Used-car price estimation with a fair-price range, deal check, feature impact breakdown and market insights.</p>
+<p>Enter the car details, get the predicted price, then see exactly which features pushed it up or down.</p>
 </div></div>""", unsafe_allow_html=True)
 
-kpi_box = st.container()
-tab_val, tab_xai, tab_mkt, tab_cmp = st.tabs(
-    ["💰 Valuation", "🔍 Explain (Waterfall)", "📈 Market Insights", "⚖️ Compare Scenarios"])
-
-# ============================== Helpers for the new flow ==============================
+# ============================== Helpers ==============================
 IMPORTANT = {
     "horsepower": "Engine power is one of the strongest price drivers.",
     "engine_displacement": "Engine size places the car in a different class and price range.",
@@ -418,6 +358,10 @@ def fmt_val(v):
     if isinstance(v, (float, np.floating)):
         return "—" if np.isnan(v) else (f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.1f}")
     return str(v)
+
+
+def money(v):
+    return f"{'+' if v >= 0 else '-'}${abs(v):,.0f}"
 
 
 def touch(col):
@@ -443,19 +387,51 @@ def field(col, help=None):
         st.text_input(pretty(col), **kw)
 
 
-def fig_impacts(contrib, dark, top=8):
-    items = sorted(contrib.items(), key=lambda kv: -abs(kv[1]))[:top][::-1]
-    fig = go.Figure(go.Bar(
-        x=[v for _, v in items], y=[pretty(k) for k, _ in items], orientation="h",
-        marker_color=["#10b981" if v >= 0 else "#f43f5e" for _, v in items],
-        text=[f"{'+' if v >= 0 else '-'}${abs(v):,.0f}" for _, v in items], textposition="outside", cliponaxis=False))
-    fig.update_xaxes(tickprefix="$", tickformat=",.0f", zeroline=True, zerolinewidth=2)
+def model_info():
+    est = model.named_steps.get("model", model) if hasattr(model, "named_steps") else model
+    name = bundle.get("model_name") or est.__class__.__name__
+    r2 = bundle.get("test_r2")
+    return str(name), (float(r2) if r2 is not None else None)
+
+
+def fig_explain(base, contrib, pred, input_df, dark, top=10):
+    """Clear step chart: start price -> each feature adds/removes -> final price."""
+    items = sorted(contrib.items(), key=lambda kv: -abs(kv[1]))
+    shown, rest = items[:top], sum(v for _, v in items[top:])
+    labels, deltas = ["Starting price (typical car)"], []
+    for f, v in shown:
+        cur = input_df[f].iloc[0] if f in input_df.columns else ""
+        labels.append(f"{pretty(f)} = {fmt_val(cur)}")
+        deltas.append(v)
+    if abs(rest) > 0.5:
+        labels.append("All other features")
+        deltas.append(rest)
+    labels.append("Final predicted price")
+
+    starts, widths, colors, texts, path, run = [0.0], [base], ["#64748b"], [f"${base:,.0f}"], [base], base
+    for d in deltas:
+        starts.append(run if d >= 0 else run + d)
+        widths.append(abs(d))
+        colors.append("#10b981" if d >= 0 else "#f43f5e")
+        texts.append(f"{money(d)}  →  ${run + d:,.0f}")
+        run += d
+        path.append(run)
+    starts.append(0.0); widths.append(pred); colors.append("#0ea5e9"); texts.append(f"${pred:,.0f}"); path.append(pred)
+
+    span = max(path) - min(path) or max(path) * 0.1
+    x0, x1 = min(path) - 0.35 * span, max(path) + 0.55 * span
+    fig = go.Figure(go.Bar(x=widths, base=starts, y=labels, orientation="h", marker_color=colors, text=texts,
+                           textposition="outside", cliponaxis=False, textfont=dict(size=14), width=0.62))
+    fig.update_yaxes(autorange="reversed", tickfont=dict(size=14))
+    fig.update_xaxes(range=[x0, x1], tickprefix="$", tickformat=",.0f", showgrid=True)
     fig.update_layout(showlegend=False)
-    return style(fig, dark, "What moves the price (green = adds, red = removes)", h=max(340, 46 * len(items) + 120))
+    return style(fig, dark, f"Why ${pred:,.0f}?", h=max(440, 54 * len(labels) + 120))
 
 
-# ============================== Inputs ==============================
-with tab_val:
+res = st.session_state.get("result")
+
+# ============================== Page 1: Predict ==============================
+if page == PAGES[0]:
     st.markdown("### Vehicle details")
     c1, c2, c3 = st.columns(3)
     c1.number_input("Year (Required)", min_value=1950, max_value=2026, step=1, key="field_year")
@@ -485,164 +461,72 @@ with tab_val:
                 with oc[i % 3]:
                     field(c)
 
-    if st.button("🚀 Predict Price", type="primary", use_container_width=True):
+    if st.button("🚀 Predict Price", type="primary", width="stretch"):
         vals = current_values()
         df_in = build_input_df(vals, features, bg, num_cols, cat_cols)
         p = safe_predict(model, df_in)[0]
         if np.isnan(p):
             st.error("Prediction failed for these inputs. Please check the values.")
         else:
-            with st.spinner("Calculating price and feature impacts…"):
+            with st.spinner("Calculating…"):
                 xai = contributions(bundle, df_in, float(p), bg, num_cols, cat_cols)
-            st.session_state["result"] = dict(
+            res = st.session_state["result"] = dict(
                 prediction=float(p), df=df_in, values=dict(vals), xai=xai,
-                missing=[c for c in key_specs if c not in st.session_state["touched"]],
-                ask=float(st.session_state["asking"]))
+                missing=[c for c in key_specs if c not in st.session_state["touched"]])
 
-res = st.session_state.get("result")
-
-# ============================== Sidebar: feature impacts ==============================
-with st.sidebar:
     st.markdown("---")
-    st.markdown("**💲 Feature impact on price**")
     if res is None:
-        st.caption("Press Predict to see how much each feature adds or removes.")
-    else:
-        base_s, contrib_s, _ = res["xai"]
-        rows = sorted(contrib_s.items(), key=lambda kv: -abs(kv[1]))
-
-        def row_html(c, v):
-            cur = res["df"][c].iloc[0] if c in res["df"].columns else "—"
-            colr = "#10b981" if v >= 0 else "#f43f5e"
-            return (f'<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0">'
-                    f'<span>{pretty(c)} <span style="opacity:.55">({fmt_val(cur)})</span></span>'
-                    f'<b style="color:{colr}">{"+" if v >= 0 else "-"}${abs(v):,.0f}</b></div>')
-
-        st.markdown("".join(row_html(c, v) for c, v in rows[:12]), unsafe_allow_html=True)
-        if len(rows) > 12:
-            with st.expander("All features"):
-                st.markdown("".join(row_html(c, v) for c, v in rows[12:]), unsafe_allow_html=True)
-        st.caption(f"Average price ${base_s:,.0f} → predicted ${res['prediction']:,.0f}")
-
-# ============================== Nothing predicted yet ==============================
-if res is None:
-    with kpi_box:
-        for col, l in zip(st.columns(4), ["Predicted Price", "Selected Make", "Car Age", "Mileage / Year"]):
-            col.markdown(f'<div class="kpi"><div class="l">{l}</div><p class="v">—</p>'
-                         f'<div class="n">Press Predict</div></div>', unsafe_allow_html=True)
-    with tab_val:
         st.info("Fill in the details above, then press **Predict Price**.")
-    for t in (tab_xai, tab_mkt, tab_cmp):
-        with t:
-            st.info("Run a prediction first from the Valuation tab.")
-    st.stop()
-
-# ============================== Results (from the last Predict click) ==============================
-values, input_df, prediction = res["values"], res["df"], res["prediction"]
-base, contrib, method = res["xai"]
-ask = res["ask"]
-err = float(bundle.get("test_mae") or bundle.get("mae") or prediction * 0.08)
-lo, hi = max(0.0, prediction - err), prediction + err
-age = int(input_df["car_age"].iloc[0]) if "car_age" in input_df else max(0, REFERENCE_YEAR - int(values["year"]))
-mpy = float(input_df["mileage_per_year"].iloc[0]) if "mileage_per_year" in input_df else float(values["mileage"]) / (age + 1)
-
-with kpi_box:
-    cards = [
-        ("Predicted Price", f"${prediction:,.0f}", f"Range ${lo:,.0f} – ${hi:,.0f}", "a"),
-        ("Selected Make", f"{values['make_name']}", f"{values.get('model_name', '')}", ""),
-        (f"Car Age (ref. {REFERENCE_YEAR})", f"{age} yrs", "Derived from model year", ""),
-        ("Mileage / Year", f"{mpy:,.0f}", "Average annual usage", ""),
-    ]
-    for col, (l, v, n, a) in zip(st.columns(4), cards):
-        col.markdown(f'<div class="kpi"><div class="l">{l}</div><p class="v {a}">{v}</p><div class="n">{n}</div></div>',
-                     unsafe_allow_html=True)
-
-with tab_val:
-    st.markdown("---")
-    if current_values() != values:
-        st.info("🔄 You changed some inputs. Press **Predict Price** again to update the results.")
-    if res["missing"]:
-        names = ", ".join(pretty(c) for c in res["missing"])
-        st.warning(f"⚠️ You did not enter: **{names}**. Default values were used, so this estimate may be less "
-                   f"accurate. These specs strongly affect the price. Fill them in and press Predict again.")
-        with st.expander("Why are these important?"):
-            for c in res["missing"]:
-                st.markdown(f"- **{pretty(c)}**: {IMPORTANT[c]}")
-    if ask > 0:
-        diff = (ask - prediction) / prediction * 100
-        if ask <= lo:
-            msg, bgc = f"🟢 Great deal · asking is {abs(diff):.1f}% below the estimate", "rgba(16,185,129,.18)"
-        elif ask <= hi:
-            msg, bgc = f"🟡 Fair price · within the expected range ({diff:+.1f}% vs estimate)", "rgba(245,158,11,.18)"
-        else:
-            msg, bgc = f"🔴 Overpriced · asking is {diff:.1f}% above the estimate", "rgba(244,63,94,.18)"
-        st.markdown(f'<div class="deal" style="background:{bgc}">{msg}</div>', unsafe_allow_html=True)
-    st.plotly_chart(fig_range(prediction, lo, hi, ask or None, dark), use_container_width=True)
-    report = pd.DataFrame([{**values, "predicted_price": round(prediction, 2),
-                            "range_low": round(lo, 2), "range_high": round(hi, 2)}])
-    st.download_button("⬇️ Download valuation report (CSV)", report.to_csv(index=False).encode("utf-8"),
-                       file_name="autoval_report.csv", mime="text/csv", use_container_width=True)
-
-# ============================== Explain tab ==============================
-with tab_xai:
-    st.markdown(f'<div class="sec"><b>🔍 Why ${prediction:,.0f}?</b><br><span style="font-size:13px;opacity:.8">'
-                f'The average car in the data costs ${base:,.0f}. Each bar shows how much one feature adds or '
-                f'removes for <b>your</b> car. The full list is also in the left sidebar.</span></div>',
-                unsafe_allow_html=True)
-    st.plotly_chart(fig_impacts(contrib, dark), use_container_width=True)
-    rows = []
-    for f, v in contrib.items():
-        cur = input_df[f].iloc[0] if f in input_df.columns else "—"
-        rows.append({"Feature": pretty(f), "Current Value": fmt_val(cur), "Impact ($)": round(float(v), 2),
-                     "Effect": "↑ Increases" if v >= 0 else "↓ Decreases"})
-    tbl = pd.DataFrame(rows).sort_values("Impact ($)", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
-    with st.expander("Full table"):
-        st.dataframe(tbl, use_container_width=True, hide_index=True)
-    st.download_button("⬇️ Download impacts (CSV)", tbl.to_csv(index=False).encode("utf-8"),
-                       file_name="autoval_impacts.csv", mime="text/csv")
-
-# ============================== Market insights tab ==============================
-with tab_mkt:
-    st.markdown('<div class="sec"><b>📈 Market insights</b><br><span style="font-size:13px;opacity:.8">'
-                'Each chart re-estimates your car while changing one thing. The orange dot is your car.</span></div>',
-                unsafe_allow_html=True)
-    a, b = st.columns(2)
-    with a:
-        if make_options:
-            st.plotly_chart(fig_makes(model, input_df, make_options, str(values["make_name"]), dark), use_container_width=True)
-        else:
-            st.info("No known make categories were found in the model bundle.")
-    with b:
-        ms = np.linspace(0, 200000, 25)
-        st.plotly_chart(fig_curve(ms, sweep(model, input_df, "mileage", ms), float(values["mileage"]), prediction,
-                                  "Price vs Mileage", "Mileage", dark, fmt="~s"), use_container_width=True)
-    ys = np.arange(2005, 2027)
-    st.plotly_chart(fig_curve(ys, sweep(model, input_df, "year", ys), int(values["year"]), prediction,
-                              "Price vs Model Year", "Model year", dark, fmt="d"), use_container_width=True)
-
-# ============================== Compare scenarios tab ==============================
-with tab_cmp:
-    st.markdown("### Compare up to 5 saved scenarios")
-    st.caption("Saves the last predicted car. Change specs, press Predict, then save again.")
-    n1, n2 = st.columns([3, 1])
-    label = n1.text_input("Scenario name", value=f"{values['make_name']} {int(values['year'])}", label_visibility="collapsed")
-    if n2.button("➕ Save last prediction", use_container_width=True):
-        if len(st.session_state["scenarios"]) >= 5:
-            st.warning("Maximum of 5 scenarios. Clear some first.")
-        else:
-            st.session_state["scenarios"].append({"Scenario": label, "Make": values["make_name"],
-                                                  "Year": int(values["year"]), "Mileage": float(values["mileage"]),
-                                                  "Price": round(prediction, 0)})
-    sc = st.session_state["scenarios"]
-    if sc:
-        df_sc = pd.DataFrame(sc)
-        fig = go.Figure(go.Bar(x=df_sc["Scenario"], y=df_sc["Price"], marker_color="#0ea5e9",
-                               text=[f"${p:,.0f}" for p in df_sc["Price"]], textposition="outside"))
-        fig.update_yaxes(tickprefix="$", tickformat=",.0f")
-        st.plotly_chart(style(fig, dark, "Scenario Comparison", h=380), use_container_width=True)
-        st.dataframe(df_sc, use_container_width=True, hide_index=True)
-        if st.button("🗑️ Clear scenarios"):
-            st.session_state["scenarios"] = []
-            st.rerun()
     else:
-        st.info("No saved scenarios yet.")
+        if current_values() != res["values"]:
+            st.info("🔄 You changed some inputs. Press **Predict Price** again to update the result.")
+        name, r2 = model_info()
+        r2_txt = f" · R² = {r2:.3f}" if r2 is not None else ""
+        st.markdown(f'<div class="kpi"><div class="l">Predicted Price</div>'
+                    f'<p class="v a" style="font-size:44px">${res["prediction"]:,.0f}</p>'
+                    f'<div class="n">Model: {name}{r2_txt}</div></div>', unsafe_allow_html=True)
+        if res["missing"]:
+            names = ", ".join(pretty(c) for c in res["missing"])
+            st.warning(f"⚠️ You did not enter: **{names}**. Default values were used, so this estimate may be "
+                       f"less accurate. Fill them in and press Predict again.")
+            with st.expander("Why are these important?"):
+                for c in res["missing"]:
+                    st.markdown(f"- **{pretty(c)}**: {IMPORTANT[c]}")
+
+# ============================== Page 2: Explainable AI graph ==============================
+elif page == PAGES[1]:
+    if res is None:
+        st.info("Run a prediction first from **Predict Price**.")
+        st.stop()
+    base, contrib, method = res["xai"]
+    st.markdown(f'<div class="sec"><b>🔍 Why this price?</b><br><span style="font-size:13px;opacity:.8">'
+                f'Start from the price of a typical car. Each bar shows one feature of <b>your</b> car: '
+                f'<span style="color:#10b981">green</span> raised the price, '
+                f'<span style="color:#f43f5e">red</span> lowered it. The last bar is the final price.</span></div>',
+                unsafe_allow_html=True)
+    st.plotly_chart(fig_explain(base, contrib, res["prediction"], res["df"], dark), width="stretch")
+    st.caption("The price axis starts close to the typical price so the changes are easy to see.")
+
+# ============================== Page 3: Feature table ==============================
+else:
+    if res is None:
+        st.info("Run a prediction first from **Predict Price**.")
+        st.stop()
+    base, contrib, method = res["xai"]
+    input_df, pred = res["df"], res["prediction"]
+    rows = []
+    for f, v in sorted(contrib.items(), key=lambda kv: -abs(kv[1])):
+        cur = input_df[f].iloc[0] if f in input_df.columns else "—"
+        verb = "added" if v >= 0 else "removed"
+        rows.append({"Feature": pretty(f), "Your value": fmt_val(cur), "Effect on price ($)": round(float(v), 2),
+                     "Description": f"{pretty(f)} = {fmt_val(cur)} {verb} ${abs(v):,.0f} {'to' if v >= 0 else 'from'} the price"})
+    tbl = pd.DataFrame(rows)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Starting price (typical car)", f"${base:,.0f}")
+    m2.metric("Total effect of features", money(sum(contrib.values())))
+    m3.metric("Predicted price", f"${pred:,.0f}")
+    st.markdown("#### Every feature and its effect")
+    st.dataframe(tbl, width="stretch", hide_index=True,
+                 column_config={"Effect on price ($)": st.column_config.NumberColumn(format="%+.0f")})
+    st.download_button("⬇️ Download table (CSV)", tbl.to_csv(index=False).encode("utf-8"),
+                       file_name="autoval_feature_impacts.csv", mime="text/csv")
