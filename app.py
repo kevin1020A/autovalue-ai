@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 
 # ==============================================================================
-# Page Config & Premium Styling
+# Page Config
 # ==============================================================================
 st.set_page_config(
     page_title="AutoVal AI · Used Car Price & XAI",
@@ -14,132 +14,170 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-HERO_CAR_IMAGE = "https://images.unsplash.com/photo-1544636331-e26879cd4d9b?auto=format&fit=crop&w=1600&q=85"
+HERO_CAR_IMAGE = "https://images.unsplash.com/photo-1544636331-e26879cd4d9b?auto=format&fit=crop&w=1800&q=85"
 
-st.markdown(
-    """
-    <style>
-        .stApp {
-            background: radial-gradient(circle at top right, #132238 0%, #0b111b 55%, #070b12 100%);
-            color: #e6edf7;
-        }
-        [data-testid="stSidebar"] {
-            background: linear-gradient(180deg, #0d1624 0%, #090f1a 100%);
-            border-right: 1px solid rgba(148, 163, 184, 0.16);
-        }
-        .brand-box {
-            padding: 10px 6px 16px 6px;
-            border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-            margin-bottom: 14px;
-        }
-        .brand-title {
-            font-size: 22px;
-            font-weight: 800;
-            color: #f8fafc;
-            margin: 0;
-        }
-        .brand-sub {
-            font-size: 12px;
-            color: #7dd3fc;
-            margin: 2px 0 0 0;
-            letter-spacing: 0.4px;
-        }
-        .hero-wrapper {
-            position: relative;
-            border-radius: 22px;
-            overflow: hidden;
-            border: 1px solid rgba(148, 163, 184, 0.22);
-            box-shadow: 0 20px 44px rgba(0, 0, 0, 0.38);
-            margin-bottom: 22px;
-            background: #0f172a;
-        }
-        .hero-img {
-            width: 100%;
-            height: 290px;
-            object-fit: cover;
-            object-position: center 55%;
-            display: block;
-            filter: brightness(0.76) contrast(1.08);
-        }
-        .hero-overlay {
-            position: absolute;
-            inset: 0;
-            background: linear-gradient(90deg, rgba(7, 11, 18, 0.88) 0%, rgba(7, 11, 18, 0.40) 55%, rgba(7, 11, 18, 0.10) 100%);
-            display: flex;
-            flex-direction: column;
-            justify-content: flex-end;
-            padding: 28px 34px;
-        }
-        .hero-badge {
-            display: inline-block;
-            width: fit-content;
-            font-size: 11px;
-            font-weight: 700;
-            letter-spacing: 0.8px;
-            color: #7dd3fc;
-            background: rgba(56, 189, 248, 0.16);
-            border: 1px solid rgba(56, 189, 248, 0.42);
-            padding: 4px 12px;
-            border-radius: 999px;
-            margin-bottom: 10px;
-        }
-        .hero-title {
-            font-size: 36px;
-            font-weight: 800;
-            margin: 0 0 6px 0;
-            color: #f8fafc;
-        }
-        .hero-sub {
-            font-size: 14px;
-            color: #cbd5e1;
-            margin: 0;
-            max-width: 560px;
-        }
-        .kpi-card {
-            background: linear-gradient(145deg, rgba(20, 32, 52, 0.88), rgba(11, 18, 30, 0.94));
-            border: 1px solid rgba(148, 163, 184, 0.22);
-            border-radius: 16px;
-            padding: 18px 22px;
-            box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
-        }
-        .kpi-label {
-            font-size: 11px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.7px;
-            color: #94a3b8;
-            margin-bottom: 6px;
-        }
-        .kpi-value {
-            font-size: 30px;
-            font-weight: 800;
-            color: #f8fafc;
-            margin: 0;
-        }
-        .kpi-value-accent {
-            color: #38bdf8;
-        }
-        .kpi-note {
-            font-size: 12px;
-            color: #64748b;
-            margin-top: 4px;
-        }
-        .section-header {
-            background: rgba(15, 23, 42, 0.68);
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            border-radius: 14px;
-            padding: 14px 18px;
-            margin: 8px 0 14px 0;
-        }
-        div[data-testid="stDataFrame"] {
-            border-radius: 12px;
-            overflow: hidden;
-            border: 1px solid rgba(148, 163, 184, 0.16);
-        }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+if "dark_mode" not in st.session_state:
+    st.session_state["dark_mode"] = True
+
+# ==============================================================================
+# Theme Palette Helper
+# ==============================================================================
+def apply_theme_css(dark_mode: bool):
+    if dark_mode:
+        app_bg = "radial-gradient(circle at top right, #132238 0%, #0b111b 55%, #070b12 100%)"
+        text_main = "#e6edf7"
+        sidebar_bg = "linear-gradient(180deg, #0d1624 0%, #090f1a 100%)"
+        border_col = "rgba(148, 163, 184, 0.18)"
+        brand_title = "#f8fafc"
+        brand_sub = "#7dd3fc"
+        card_bg = "linear-gradient(145deg, rgba(20, 32, 52, 0.88), rgba(11, 18, 30, 0.94))"
+        section_bg = "rgba(15, 23, 42, 0.68)"
+        kpi_val = "#f8fafc"
+        kpi_label = "#94a3b8"
+        kpi_note = "#64748b"
+    else:
+        app_bg = "linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 50%, #f8fafc 100%)"
+        text_main = "#0f172a"
+        sidebar_bg = "linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)"
+        border_col = "rgba(15, 23, 42, 0.14)"
+        brand_title = "#0f172a"
+        brand_sub = "#0284c7"
+        card_bg = "linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(241, 245, 249, 0.96))"
+        section_bg = "rgba(255, 255, 255, 0.88)"
+        kpi_val = "#0f172a"
+        kpi_label = "#475569"
+        kpi_note = "#64748b"
+
+    st.markdown(
+        f"""
+        <style>
+            .stApp {{
+                background: {app_bg};
+                color: {text_main};
+            }}
+            [data-testid="stSidebar"] {{
+                background: {sidebar_bg};
+                border-right: 1px solid {border_col};
+            }}
+            .brand-box {{
+                padding: 10px 6px 16px 6px;
+                border-bottom: 1px solid {border_col};
+                margin-bottom: 14px;
+            }}
+            .brand-title {{
+                font-size: 22px;
+                font-weight: 800;
+                color: {brand_title};
+                margin: 0;
+            }}
+            .brand-sub {{
+                font-size: 12px;
+                color: {brand_sub};
+                margin: 2px 0 0 0;
+                letter-spacing: 0.4px;
+            }}
+            .hero-wrapper {{
+                position: relative;
+                width: 100%;
+                height: 390px;
+                border-radius: 22px;
+                overflow: hidden;
+                border: 1px solid {border_col};
+                box-shadow: 0 22px 48px rgba(0, 0, 0, 0.30);
+                margin-bottom: 26px;
+                background: #0f172a;
+            }}
+            .hero-img {{
+                position: absolute;
+                inset: 0;
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+                object-position: center center;
+                display: block;
+                filter: brightness(0.80) contrast(1.06);
+            }}
+            .hero-overlay {{
+                position: absolute;
+                inset: 0;
+                background: linear-gradient(90deg, rgba(7, 11, 18, 0.84) 0%, rgba(7, 11, 18, 0.36) 55%, rgba(7, 11, 18, 0.08) 100%);
+                display: flex;
+                flex-direction: column;
+                justify-content: flex-end;
+                padding: 34px 40px;
+            }}
+            .hero-badge {{
+                display: inline-block;
+                width: fit-content;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.8px;
+                color: #7dd3fc;
+                background: rgba(56, 189, 248, 0.18);
+                border: 1px solid rgba(56, 189, 248, 0.45);
+                padding: 5px 13px;
+                border-radius: 999px;
+                margin-bottom: 12px;
+            }}
+            .hero-title {{
+                font-size: 40px;
+                font-weight: 800;
+                margin: 0 0 8px 0;
+                color: #f8fafc;
+            }}
+            .hero-sub {{
+                font-size: 15px;
+                color: #e2e8f0;
+                margin: 0;
+                max-width: 600px;
+            }}
+            .kpi-card {{
+                background: {card_bg};
+                border: 1px solid {border_col};
+                border-radius: 16px;
+                padding: 20px 24px;
+                box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14);
+            }}
+            .kpi-label {{
+                font-size: 11px;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.7px;
+                color: {kpi_label};
+                margin-bottom: 6px;
+            }}
+            .kpi-value {{
+                font-size: 32px;
+                font-weight: 800;
+                color: {kpi_val};
+                margin: 0;
+            }}
+            .kpi-value-accent {{
+                color: #0284c7;
+            }}
+            .kpi-note {{
+                font-size: 12px;
+                color: {kpi_note};
+                margin-top: 4px;
+            }}
+            .section-header {{
+                background: {section_bg};
+                border: 1px solid {border_col};
+                border-radius: 14px;
+                padding: 16px 20px;
+                margin: 8px 0 16px 0;
+                color: {text_main};
+            }}
+            div[data-testid="stDataFrame"] {{
+                border-radius: 12px;
+                overflow: hidden;
+                border: 1px solid {border_col};
+            }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
 
 # ==============================================================================
 # Constants & Realistic Defaults
@@ -239,7 +277,11 @@ def extract_column_transformer_types(model, bundle: dict):
                 continue
             col_list = list(cols) if isinstance(cols, (list, tuple, np.ndarray, pd.Index)) else [cols]
             t_str = str(transformer).lower()
-            is_num = any(k in t_str for k in ["num", "scaler", "imputer", "numeric"]) and "onehot" not in t_str and "cat" not in t_str
+            is_num = (
+                any(k in t_str for k in ["num", "scaler", "imputer", "numeric"])
+                and "onehot" not in t_str
+                and "cat" not in t_str
+            )
             if hasattr(transformer, "named_steps"):
                 step_names = " ".join(transformer.named_steps.keys()).lower()
                 if "onehot" in step_names or "encoder" in step_names:
@@ -387,53 +429,63 @@ def compute_waterfall_contributions(bundle: dict, input_df: pd.DataFrame, predic
                 if hasattr(preprocessor, "get_feature_names_out")
                 else [f"f_{i}" for i in range(X_in_t.shape[1])]
             )
-            explainer = shap.Explainer(model, X_bg_t, feature_names=feature_names)
+            est = model.named_steps.get("model", model) if hasattr(model, "named_steps") else model
+            explainer = shap.Explainer(est, X_bg_t, feature_names=feature_names)
             shap_vals = explainer(X_in_t)
             vals = np.asarray(shap_vals.values)[0]
             base_val = float(np.asarray(shap_vals.base_values).reshape(-1)[0])
 
-            grouped = {}
+            grouped = {col: 0.0 for col in input_df.columns}
             for name, v in zip(feature_names, vals):
-                root = name.split("__")[-1].split("_")[0] if "__" in name else name
-                grouped[root] = grouped.get(root, 0.0) + float(v)
+                clean = name.split("__")[-1]
+                matched = next((col for col in input_df.columns if clean == col or clean.startswith(col + "_")), None)
+                target = matched if matched else clean.split("_")[0]
+                grouped[target] = grouped.get(target, 0.0) + float(v)
             return base_val, grouped, "SHAP Explainer"
     except Exception:
         pass
 
-    contributions = {}
-    ref_row = input_df.copy()
-    for col in input_df.columns:
-        if col in ENGINEERED_FEATURES:
-            continue
-        is_num = pd.api.types.is_numeric_dtype(ref_row[col])
-        baseline_val = get_default_for_feature(col, background_X, is_num)
-        perturbed = ref_row.copy()
-        perturbed[col] = float(baseline_val) if is_num else str(baseline_val)
-        try:
-            alt_pred = float(model.predict(perturbed)[0])
-            contributions[col] = prediction - alt_pred
-        except Exception:
-            contributions[col] = 0.0
+    try:
+        import shap
 
-    for col in ENGINEERED_FEATURES:
-        if col in input_df.columns:
-            perturbed = ref_row.copy()
-            perturbed[col] = 0.0
+        bg = background_X if isinstance(background_X, pd.DataFrame) and len(background_X) > 0 else input_df
+        masker = shap.maskers.Independent(bg, max_samples=50)
+        explainer = shap.PermutationExplainer(lambda X: model.predict(pd.DataFrame(X, columns=input_df.columns)), masker)
+        sv = explainer(input_df)
+        vals = np.asarray(sv.values)[0]
+        base_val = float(np.asarray(sv.base_values).reshape(-1)[0])
+        contributions = {col: float(v) for col, v in zip(input_df.columns, vals)}
+        return base_val, contributions, "SHAP Permutation (Model-Agnostic)"
+    except Exception:
+        pass
+
+    contributions = {}
+    for col in input_df.columns:
+        cur_val = input_df[col].iloc[0]
+        perturbed = input_df.copy()
+        if pd.api.types.is_numeric_dtype(perturbed[col]) and pd.notna(cur_val):
+            delta_x = float(cur_val) * 0.10 if float(cur_val) != 0 else 1.0
+            perturbed[col] = float(cur_val) + delta_x
             try:
                 alt_pred = float(model.predict(perturbed)[0])
-                contributions[col] = prediction - alt_pred
+                contributions[col] = alt_pred - prediction
             except Exception:
                 contributions[col] = 0.0
+        else:
+            contributions[col] = 0.0
 
-    return base_value, contributions, "Default Baseline Attribution (Leave-One-Out)"
+    return base_value, contributions, "Local Sensitivity Fallback (+10% Perturbation)"
 
 
-def plot_waterfall(base_value: float, contributions: dict, prediction: float, top_n: int = 8):
+def plot_waterfall(base_value: float, contributions: dict, prediction: float, dark_mode: bool, top_n: int | None = None):
     items = sorted(contributions.items(), key=lambda kv: abs(kv[1]), reverse=True)
-    top_items = [it for it in items[:top_n] if abs(it[1]) > 1e-6]
-    other_sum = sum(v for _, v in items[top_n:])
-    if abs(other_sum) > 1e-6:
-        top_items.append(("Other features", other_sum))
+    if top_n is not None and len(items) > top_n:
+        top_items = items[:top_n]
+        other_sum = sum(v for _, v in items[top_n:])
+        if abs(other_sum) > 1e-6:
+            top_items.append(("Other features", other_sum))
+    else:
+        top_items = items
 
     labels = ["Base Price"] + [k.replace("_", " ").title() for k, _ in top_items] + ["Predicted"]
 
@@ -455,25 +507,39 @@ def plot_waterfall(base_value: float, contributions: dict, prediction: float, to
 
     bottoms.append(0.0)
     heights.append(prediction)
-    colors.append("#38bdf8")
+    colors.append("#0ea5e9")
 
-    plt.style.use("dark_background")
-    fig, ax = plt.subplots(figsize=(11.2, 5.2))
-    fig.patch.set_facecolor("#0f172a")
-    ax.set_facecolor("#0f172a")
+    bg_color = "#0f172a" if dark_mode else "#ffffff"
+    fg_color = "#f1f5f9" if dark_mode else "#0f172a"
+    sub_fg = "#cbd5e1" if dark_mode else "#334155"
+    grid_col = "#334155" if dark_mode else "#cbd5e1"
+    edge_col = "#1e293b" if dark_mode else "#e2e8f0"
+
+    fig_w = max(11.5, min(22.0, 0.72 * len(labels) + 3.0))
+    plt.style.use("dark_background" if dark_mode else "default")
+    fig, ax = plt.subplots(figsize=(fig_w, 5.4))
+    fig.patch.set_facecolor(bg_color)
+    ax.set_facecolor(bg_color)
 
     x = np.arange(len(labels))
-    bars = ax.bar(x, heights, bottom=bottoms, color=colors, width=0.56, edgecolor="#1e293b", linewidth=0.9, zorder=3)
+    bars = ax.bar(x, heights, bottom=bottoms, color=colors, width=0.58, edgecolor=edge_col, linewidth=0.9, zorder=3)
 
     connector_y = base_value
     for i, (_, delta) in enumerate(top_items):
-        ax.plot([i + 0.28, i + 1 - 0.28], [connector_y, connector_y], linestyle="--", color="#475569", linewidth=1.1, zorder=2)
+        ax.plot([i + 0.29, i + 1 - 0.29], [connector_y, connector_y], linestyle="--", color="#64748b", linewidth=1.0, zorder=2)
         connector_y += delta
     if top_items:
-        ax.plot([len(top_items) + 0.28, len(labels) - 1 - 0.28], [connector_y, connector_y], linestyle="--", color="#475569", linewidth=1.1, zorder=2)
+        ax.plot(
+            [len(top_items) + 0.29, len(labels) - 1 - 0.29],
+            [connector_y, connector_y],
+            linestyle="--",
+            color="#64748b",
+            linewidth=1.0,
+            zorder=2,
+        )
 
     y_max = max([b + h for b, h in zip(bottoms, heights)] + [prediction, base_value, 1.0])
-    ax.set_ylim(0, y_max * 1.16)
+    ax.set_ylim(0, y_max * 1.18)
 
     for i, bar in enumerate(bars):
         top_y = bottoms[i] + heights[i]
@@ -490,26 +556,26 @@ def plot_waterfall(base_value: float, contributions: dict, prediction: float, to
             txt,
             ha="center",
             va="bottom",
-            fontsize=9,
+            fontsize=8.2,
             fontweight="bold",
-            color="#f1f5f9",
+            color=fg_color,
         )
 
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=22, ha="right", fontsize=9.5, color="#cbd5e1")
-    ax.set_ylabel("Price ($)", color="#cbd5e1", fontsize=10)
-    ax.set_title("Waterfall Price Attribution", fontsize=13, fontweight="bold", color="#f8fafc", pad=14)
+    ax.set_xticklabels(labels, rotation=32, ha="right", fontsize=8.8, color=sub_fg)
+    ax.set_ylabel("Price ($)", color=sub_fg, fontsize=10)
+    ax.set_title("Waterfall Price Attribution (All Features)", fontsize=13, fontweight="bold", color=fg_color, pad=14)
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v:,.0f}"))
-    ax.grid(axis="y", linestyle=":", color="#334155", alpha=0.6, zorder=1)
+    ax.grid(axis="y", linestyle=":", color=grid_col, alpha=0.65, zorder=1)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_color("#334155")
-    ax.spines["bottom"].set_color("#334155")
+    ax.spines["left"].set_color(grid_col)
+    ax.spines["bottom"].set_color(grid_col)
     plt.tight_layout()
     return fig
 
 
-def plot_make_comparison(model, input_df: pd.DataFrame, make_options: list[str], selected_make: str):
+def plot_make_comparison(model, input_df: pd.DataFrame, make_options: list[str], selected_make: str, dark_mode: bool):
     sample_makes = list(dict.fromkeys([selected_make] + make_options[:10]))[:10]
     rows = []
     for mk in sample_makes:
@@ -524,25 +590,29 @@ def plot_make_comparison(model, input_df: pd.DataFrame, make_options: list[str],
     rows.sort(key=lambda t: t[1], reverse=True)
     labels = [r[0] for r in rows]
     vals = [r[1] for r in rows]
-    colors = ["#38bdf8" if lbl == selected_make else "#475569" for lbl in labels]
+    colors = ["#0ea5e9" if lbl == selected_make else ("#475569" if dark_mode else "#94a3b8") for lbl in labels]
 
-    plt.style.use("dark_background")
+    bg_color = "#0f172a" if dark_mode else "#ffffff"
+    fg_color = "#f8fafc" if dark_mode else "#0f172a"
+    grid_col = "#334155" if dark_mode else "#cbd5e1"
+
+    plt.style.use("dark_background" if dark_mode else "default")
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    fig.patch.set_facecolor("#0f172a")
-    ax.set_facecolor("#0f172a")
+    fig.patch.set_facecolor(bg_color)
+    ax.set_facecolor(bg_color)
     bars = ax.barh(labels[::-1], vals[::-1], color=colors[::-1], height=0.6)
-    ax.set_title("Estimated Price by Make (Same Specs)", fontsize=11, fontweight="bold", color="#f8fafc", pad=10)
+    ax.set_title("Estimated Price by Make (Same Specs)", fontsize=11, fontweight="bold", color=fg_color, pad=10)
     ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v:,.0f}"))
-    ax.grid(axis="x", linestyle=":", color="#334155", alpha=0.6)
+    ax.grid(axis="x", linestyle=":", color=grid_col, alpha=0.6)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     for bar, val in zip(bars, vals[::-1]):
-        ax.text(val, bar.get_y() + bar.get_height() / 2, f"  ${val:,.0f}", va="center", fontsize=8.5, color="#e2e8f0")
+        ax.text(val, bar.get_y() + bar.get_height() / 2, f"  ${val:,.0f}", va="center", fontsize=8.5, color=fg_color)
     plt.tight_layout()
     return fig
 
 
-def plot_mileage_curve(model, input_df: pd.DataFrame):
+def plot_mileage_curve(model, input_df: pd.DataFrame, dark_mode: bool):
     mileages = np.linspace(5000, 180000, 12)
     preds = []
     for m in mileages:
@@ -557,17 +627,22 @@ def plot_mileage_curve(model, input_df: pd.DataFrame):
         except Exception:
             preds.append(np.nan)
 
-    plt.style.use("dark_background")
+    bg_color = "#0f172a" if dark_mode else "#ffffff"
+    fg_color = "#f8fafc" if dark_mode else "#0f172a"
+    sub_fg = "#cbd5e1" if dark_mode else "#334155"
+    grid_col = "#334155" if dark_mode else "#cbd5e1"
+
+    plt.style.use("dark_background" if dark_mode else "default")
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    fig.patch.set_facecolor("#0f172a")
-    ax.set_facecolor("#0f172a")
-    ax.plot(mileages, preds, color="#38bdf8", linewidth=2.4, marker="o", markersize=5)
-    ax.fill_between(mileages, preds, color="#38bdf8", alpha=0.14)
-    ax.set_title("Price Sensitivity to Mileage", fontsize=11, fontweight="bold", color="#f8fafc", pad=10)
-    ax.set_xlabel("Mileage", color="#cbd5e1")
+    fig.patch.set_facecolor(bg_color)
+    ax.set_facecolor(bg_color)
+    ax.plot(mileages, preds, color="#0ea5e9", linewidth=2.4, marker="o", markersize=5)
+    ax.fill_between(mileages, preds, color="#0ea5e9", alpha=0.14)
+    ax.set_title("Price Sensitivity to Mileage", fontsize=11, fontweight="bold", color=fg_color, pad=10)
+    ax.set_xlabel("Mileage", color=sub_fg)
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v:,.0f}"))
     ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v/1000:.0f}k"))
-    ax.grid(True, linestyle=":", color="#334155", alpha=0.6)
+    ax.grid(True, linestyle=":", color=grid_col, alpha=0.6)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     plt.tight_layout()
@@ -614,7 +689,11 @@ for col in required_present + optional_present:
         cur = st.session_state[key]
         if numeric and isinstance(cur, str):
             parsed = pd.to_numeric(cur, errors="coerce")
-            st.session_state[key] = int(parsed) if col == "year" and pd.notna(parsed) else (float(parsed) if pd.notna(parsed) else float(default_val))
+            st.session_state[key] = (
+                int(parsed)
+                if col == "year" and pd.notna(parsed)
+                else (float(parsed) if pd.notna(parsed) else float(default_val))
+            )
         elif not numeric and isinstance(cur, (int, float)):
             st.session_state[key] = str(cur)
 
@@ -642,7 +721,7 @@ if "last_prediction" not in st.session_state:
         st.session_state["last_error"] = str(exc)
 
 # ==============================================================================
-# Clean Left Navigation Sidebar (Tabs Only)
+# Collapsible Left Navigation Sidebar (Tabs + Theme Switcher)
 # ==============================================================================
 with st.sidebar:
     st.markdown(
@@ -659,6 +738,9 @@ with st.sidebar:
         ["Predict Price", "Explainable AI (Waterfall)", "Feature Relationships"],
         index=0,
     )
+    st.markdown("---")
+    dark_mode = st.toggle("Dark Mode", value=st.session_state["dark_mode"], key="dark_mode_toggle")
+    st.session_state["dark_mode"] = dark_mode
     st.markdown("---")
     if st.button("↺ Reset All Specs to Defaults", use_container_width=True):
         for col in required_present + optional_present:
@@ -679,8 +761,10 @@ with st.sidebar:
             pass
         st.rerun()
 
+apply_theme_css(st.session_state["dark_mode"])
+
 # ==============================================================================
-# Static Premium Hero Banner (Website Identity)
+# Full-Width Premium Hero Banner
 # ==============================================================================
 st.markdown(
     f"""
@@ -745,8 +829,16 @@ if page == "Predict Price":
     input_df = st.session_state["last_input_df"]
     user_values = st.session_state.get("last_values", get_current_values())
 
-    car_age = int(input_df["car_age"].iloc[0]) if "car_age" in input_df.columns else max(0, REFERENCE_YEAR - int(user_values.get("year", REFERENCE_YEAR)))
-    mileage_per_year = float(input_df["mileage_per_year"].iloc[0]) if "mileage_per_year" in input_df.columns else float(user_values.get("mileage", 0.0)) / max(1.0, car_age)
+    car_age = (
+        int(input_df["car_age"].iloc[0])
+        if "car_age" in input_df.columns
+        else max(0, REFERENCE_YEAR - int(user_values.get("year", REFERENCE_YEAR)))
+    )
+    mileage_per_year = (
+        float(input_df["mileage_per_year"].iloc[0])
+        if "mileage_per_year" in input_df.columns
+        else float(user_values.get("mileage", 0.0)) / max(1.0, car_age)
+    )
 
     st.markdown("---")
     k1, k2, k3 = st.columns(3)
@@ -801,14 +893,14 @@ elif page == "Explainable AI (Waterfall)":
     st.markdown(
         f"""
         <div class="section-header">
-            <h3 style="margin:0 0 4px 0; color:#f8fafc;">📊 Waterfall Price Attribution</h3>
-            <span style="font-size:13px; color:#94a3b8;">Method: {method_used} · Predicted Price: ${prediction:,.0f} · Green increases price · Red decreases price</span>
+            <h3 style="margin:0 0 4px 0;">📊 Waterfall Price Attribution</h3>
+            <span style="font-size:13px; opacity:0.8;">Method: {method_used} · Predicted Price: ${prediction:,.0f} · Green increases price · Red decreases price</span>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    fig = plot_waterfall(base_value, contributions, prediction)
+    fig = plot_waterfall(base_value, contributions, prediction, st.session_state["dark_mode"], top_n=None)
     st.pyplot(fig, use_container_width=True)
 
     contrib_rows = []
@@ -848,8 +940,8 @@ else:
     st.markdown(
         """
         <div class="section-header">
-            <h3 style="margin:0 0 4px 0; color:#f8fafc;">📈 Feature Relationships & Sensitivity</h3>
-            <span style="font-size:13px; color:#94a3b8;">Compare how changing the make or mileage shifts the predicted price using the last predicted specs.</span>
+            <h3 style="margin:0 0 4px 0;">📈 Feature Relationships & Sensitivity</h3>
+            <span style="font-size:13px; opacity:0.8;">Compare how changing the make or mileage shifts the predicted price using the last predicted specs.</span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -858,10 +950,12 @@ else:
     col_a, col_b = st.columns(2)
     with col_a:
         if make_options:
-            fig_make = plot_make_comparison(model, input_df, make_options, str(user_values.get("make_name", "")))
+            fig_make = plot_make_comparison(
+                model, input_df, make_options, str(user_values.get("make_name", "")), st.session_state["dark_mode"]
+            )
             st.pyplot(fig_make, use_container_width=True)
         else:
             st.info("No known make categories were found in the model bundle.")
     with col_b:
-        fig_mile = plot_mileage_curve(model, input_df)
+        fig_mile = plot_mileage_curve(model, input_df, st.session_state["dark_mode"])
         st.pyplot(fig_mile, use_container_width=True)
