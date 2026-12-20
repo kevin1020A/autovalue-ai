@@ -124,13 +124,6 @@ st.markdown(
             color: #64748b;
             margin-top: 4px;
         }
-        .panel-card {
-            background: rgba(15, 23, 42, 0.68);
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            border-radius: 16px;
-            padding: 18px 22px;
-            margin-bottom: 18px;
-        }
         .section-header {
             background: rgba(15, 23, 42, 0.68);
             border: 1px solid rgba(148, 163, 184, 0.16);
@@ -178,6 +171,7 @@ DEFAULT_VALUES = {
     "front_legroom": 42.1,
     "maximum_seating": 5.0,
     "franchise_dealer": 1.0,
+    "is_new": 0.0,
     "owner_count": 1.0,
     "seller_rating": 4.4,
     "daysonmarket": 35.0,
@@ -202,6 +196,7 @@ NUMERIC_HINTS = {
     "front_legroom",
     "maximum_seating",
     "franchise_dealer",
+    "is_new",
     "owner_count",
     "seller_rating",
     "daysonmarket",
@@ -341,23 +336,6 @@ def get_default_for_feature(col: str, background_X: pd.DataFrame | None, numeric
     return 1.0 if numeric else "Unknown"
 
 
-def get_baseline_for_feature(col: str, background_X: pd.DataFrame | None, numeric: bool):
-    if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
-        ref = background_X[col]
-        if numeric:
-            converted = pd.to_numeric(ref, errors="coerce")
-            med = converted.median()
-            if pd.notna(med):
-                return float(med)
-        else:
-            mode = ref.dropna().astype(str)
-            mode = mode[~mode.isin(["", "nan", "None", "N/A", "Unknown"])]
-            vc = mode.value_counts()
-            if len(vc) > 0:
-                return str(vc.index[0])
-    return get_default_for_feature(col, background_X, numeric)
-
-
 def build_input_df(
     values: dict,
     features: list[str] | None,
@@ -423,10 +401,13 @@ def compute_waterfall_contributions(bundle: dict, input_df: pd.DataFrame, predic
         pass
 
     contributions = {}
+    ref_row = input_df.copy()
     for col in input_df.columns:
-        perturbed = input_df.copy()
-        is_num = pd.api.types.is_numeric_dtype(perturbed[col])
-        baseline_val = get_baseline_for_feature(col, background_X, is_num)
+        if col in ENGINEERED_FEATURES:
+            continue
+        is_num = pd.api.types.is_numeric_dtype(ref_row[col])
+        baseline_val = get_default_for_feature(col, background_X, is_num)
+        perturbed = ref_row.copy()
         perturbed[col] = float(baseline_val) if is_num else str(baseline_val)
         try:
             alt_pred = float(model.predict(perturbed)[0])
@@ -434,7 +415,17 @@ def compute_waterfall_contributions(bundle: dict, input_df: pd.DataFrame, predic
         except Exception:
             contributions[col] = 0.0
 
-    return base_value, contributions, "Dataset Baseline Attribution (Leave-One-Out)"
+    for col in ENGINEERED_FEATURES:
+        if col in input_df.columns:
+            perturbed = ref_row.copy()
+            perturbed[col] = 0.0
+            try:
+                alt_pred = float(model.predict(perturbed)[0])
+                contributions[col] = prediction - alt_pred
+            except Exception:
+                contributions[col] = 0.0
+
+    return base_value, contributions, "Default Baseline Attribution (Leave-One-Out)"
 
 
 def plot_waterfall(base_value: float, contributions: dict, prediction: float, top_n: int = 8):
@@ -627,6 +618,29 @@ for col in required_present + optional_present:
         elif not numeric and isinstance(cur, (int, float)):
             st.session_state[key] = str(cur)
 
+
+def get_current_values() -> dict:
+    vals = {}
+    for col in required_present + optional_present:
+        vals[col] = st.session_state[f"field_{col}"]
+    return vals
+
+
+def run_and_store_prediction():
+    user_values = get_current_values()
+    input_df = build_input_df(user_values, features, background_X, ct_num_cols, ct_cat_cols)
+    prediction = float(model.predict(input_df)[0])
+    st.session_state["last_prediction"] = prediction
+    st.session_state["last_input_df"] = input_df
+    st.session_state["last_values"] = dict(user_values)
+
+
+if "last_prediction" not in st.session_state:
+    try:
+        run_and_store_prediction()
+    except Exception as exc:
+        st.session_state["last_error"] = str(exc)
+
 # ==============================================================================
 # Clean Left Navigation Sidebar (Tabs Only)
 # ==============================================================================
@@ -659,6 +673,10 @@ with st.sidebar:
                 st.session_state[key] = float(default_val)
             else:
                 st.session_state[key] = str(default_val)
+        try:
+            run_and_store_prediction()
+        except Exception:
+            pass
         st.rerun()
 
 # ==============================================================================
@@ -679,37 +697,15 @@ st.markdown(
 )
 
 # ==============================================================================
-# Collect Current Values (Always Applied From Defaults)
-# ==============================================================================
-def get_current_values() -> dict:
-    vals = {}
-    for col in required_present + optional_present:
-        vals[col] = st.session_state[f"field_{col}"]
-    return vals
-
-
-# ==============================================================================
 # Page 1: Predict Price
 # ==============================================================================
 if page == "Predict Price":
     st.markdown("### Configure Vehicle Details")
     c_req1, c_req2, c_req3 = st.columns(3)
     with c_req1:
-        st.number_input(
-            "Year (Required)",
-            min_value=1950,
-            max_value=2026,
-            step=1,
-            key="field_year",
-        )
+        st.number_input("Year (Required)", min_value=1950, max_value=2026, step=1, key="field_year")
     with c_req2:
-        st.number_input(
-            "Mileage (Required)",
-            min_value=0.0,
-            max_value=1000000.0,
-            step=1000.0,
-            key="field_mileage",
-        )
+        st.number_input("Mileage (Required)", min_value=0.0, max_value=1000000.0, step=1000.0, key="field_mileage")
     with c_req3:
         if make_options:
             if st.session_state["field_make_name"] not in make_options:
@@ -734,17 +730,20 @@ if page == "Predict Price":
                     else:
                         st.text_input(col.replace("_", " ").title(), key=key)
 
-    user_values = get_current_values()
-    input_df = build_input_df(user_values, features, background_X, ct_num_cols, ct_cat_cols)
+    if st.button("🚀 Predict Price", type="primary", use_container_width=True):
+        try:
+            run_and_store_prediction()
+            st.session_state.pop("last_error", None)
+        except Exception as exc:
+            st.session_state["last_error"] = str(exc)
 
-    try:
-        prediction = float(model.predict(input_df)[0])
-    except Exception as exc:
-        st.error(f"Prediction failed: {exc}")
-        with st.expander("Debug input dtypes & values"):
-            st.write(input_df.dtypes.astype(str))
-            st.dataframe(input_df, use_container_width=True)
+    if "last_error" in st.session_state and "last_prediction" not in st.session_state:
+        st.error(f"Prediction failed: {st.session_state['last_error']}")
         st.stop()
+
+    prediction = float(st.session_state["last_prediction"])
+    input_df = st.session_state["last_input_df"]
+    user_values = st.session_state.get("last_values", get_current_values())
 
     car_age = int(input_df["car_age"].iloc[0]) if "car_age" in input_df.columns else max(0, REFERENCE_YEAR - int(user_values.get("year", REFERENCE_YEAR)))
     mileage_per_year = float(input_df["mileage_per_year"].iloc[0]) if "mileage_per_year" in input_df.columns else float(user_values.get("mileage", 0.0)) / max(1.0, car_age)
@@ -757,7 +756,7 @@ if page == "Predict Price":
             <div class="kpi-card">
                 <div class="kpi-label">Predicted Price</div>
                 <p class="kpi-value kpi-value-accent">${prediction:,.0f}</p>
-                <div class="kpi-note">Includes all default & custom specs</div>
+                <div class="kpi-note">Last calculated prediction</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -789,9 +788,14 @@ if page == "Predict Price":
 # Page 2: Explainable AI (Waterfall)
 # ==============================================================================
 elif page == "Explainable AI (Waterfall)":
-    user_values = get_current_values()
-    input_df = build_input_df(user_values, features, background_X, ct_num_cols, ct_cat_cols)
-    prediction = float(model.predict(input_df)[0])
+    input_df = st.session_state.get("last_input_df")
+    prediction = st.session_state.get("last_prediction")
+    if input_df is None or prediction is None:
+        run_and_store_prediction()
+        input_df = st.session_state["last_input_df"]
+        prediction = st.session_state["last_prediction"]
+
+    prediction = float(prediction)
     base_value, contributions, method_used = compute_waterfall_contributions(bundle, input_df, prediction)
 
     st.markdown(
@@ -807,17 +811,24 @@ elif page == "Explainable AI (Waterfall)":
     fig = plot_waterfall(base_value, contributions, prediction)
     st.pyplot(fig, use_container_width=True)
 
-    contrib_df = (
-        pd.DataFrame(
-            [
-                {
-                    "Feature": k.replace("_", " ").title(),
-                    "Impact ($)": round(float(v), 2),
-                    "Effect": "↑ Increases Price" if v >= 0 else "↓ Decreases Price",
-                }
-                for k, v in contributions.items()
-            ]
+    contrib_rows = []
+    for k, v in contributions.items():
+        cur_val = input_df[k].iloc[0] if k in input_df.columns else "—"
+        if isinstance(cur_val, float):
+            cur_str = f"{cur_val:,.2f}" if not np.isnan(cur_val) else "—"
+        else:
+            cur_str = str(cur_val)
+        contrib_rows.append(
+            {
+                "Feature": k.replace("_", " ").title(),
+                "Current Value": cur_str,
+                "Impact ($)": round(float(v), 2),
+                "Effect": "↑ Increases Price" if v >= 0 else "↓ Decreases Price",
+            }
         )
+
+    contrib_df = (
+        pd.DataFrame(contrib_rows)
         .sort_values(by="Impact ($)", key=lambda s: s.abs(), ascending=False)
         .reset_index(drop=True)
     )
@@ -827,14 +838,18 @@ elif page == "Explainable AI (Waterfall)":
 # Page 3: Feature Relationships
 # ==============================================================================
 else:
-    user_values = get_current_values()
-    input_df = build_input_df(user_values, features, background_X, ct_num_cols, ct_cat_cols)
+    input_df = st.session_state.get("last_input_df")
+    user_values = st.session_state.get("last_values", get_current_values())
+    if input_df is None:
+        run_and_store_prediction()
+        input_df = st.session_state["last_input_df"]
+        user_values = st.session_state["last_values"]
 
     st.markdown(
         """
         <div class="section-header">
             <h3 style="margin:0 0 4px 0; color:#f8fafc;">📈 Feature Relationships & Sensitivity</h3>
-            <span style="font-size:13px; color:#94a3b8;">Compare how changing the make or mileage shifts the predicted price with all current specs fixed.</span>
+            <span style="font-size:13px; color:#94a3b8;">Compare how changing the make or mileage shifts the predicted price using the last predicted specs.</span>
         </div>
         """,
         unsafe_allow_html=True,
