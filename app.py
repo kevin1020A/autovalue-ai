@@ -205,8 +205,10 @@ def contributions(bundle, input_df, prediction, bg, num, cat, order=None):
     rank = {c: i for i, c in enumerate(order or [])}
     groups.sort(key=lambda g: rank.get(g[0], 10 ** 6))
 
+    contrib = {g[0]: 0.0 for g in groups}
+
     def entered(g):
-        v = cur[g[0]]
+        v = cur.get(g[0])
         return not (v is None or (not isinstance(v, str) and pd.isna(v)))
 
     steps = [g for g in groups if entered(g)]
@@ -214,7 +216,7 @@ def contributions(bundle, input_df, prediction, bg, num, cat, order=None):
     rows = [dict(state)]
     for g in steps:
         for c in g[1]:
-            state[c] = cur[c]
+            state[c] = cur.get(c, np.nan)
         rows.append(dict(state))
     df = pd.DataFrame(rows)[cols]
     for c in cols:
@@ -225,8 +227,7 @@ def contributions(bundle, input_df, prediction, bg, num, cat, order=None):
 
     preds = safe_predict(model, df)
     if np.isnan(preds).any():
-        return float(bundle.get("baseline_price", prediction)), {g[0]: 0.0 for g in groups}, "Fallback (no attribution)"
-    contrib = {g[0]: 0.0 for g in groups}
+        return float(bundle.get("baseline_price", prediction)), contrib, "Fallback (no attribution)"
     for g, d in zip(steps, np.diff(preds)):
         contrib[g[0]] = float(d)
     return float(preds[0]), contrib, "Step-by-step build-up"
@@ -387,50 +388,8 @@ def model_info():
     return str(name), (float(r2) if r2 is not None else None)
 
 
-def fig_breakdown(contrib, pred, input_df, dark):
-    """Simple breakdown: how each entered feature shifts the final predicted price ($ and %)."""
-    items = []
-    for f, v in contrib.items():
-        cur = input_df[f].iloc[0] if f in input_df.columns else np.nan
-        if not isinstance(cur, str) and pd.isna(cur):
-            continue
-        items.append((f, cur, float(v)))
-
-    items.sort(key=lambda x: abs(x[2]), reverse=True)
-    total_abs = sum(abs(v) for _, _, v in items) or 1.0
-
-    labels = [f"{pretty(f)} ({fmt_val(cur)})" for f, cur, _ in items] or ["No features entered"]
-    vals = [v for _, _, v in items] or [0.0]
-    shares = [abs(v) / total_abs * 100 for v in vals]
-    colors = ["#10b981" if v >= 0 else "#f43f5e" for v in vals]
-    texts = [
-        f"{money(v)}  ({s:.1f}%)" if abs(v) >= 0.5 else "$0 (0.0%)"
-        for v, s in zip(vals, shares)
-    ]
-
-    max_abs = max((abs(v) for v in vals), default=1.0) or 1.0
-    pad = max_abs * 0.35
-
-    fig = go.Figure(
-        go.Bar(
-            x=vals, y=labels, orientation="h",
-            marker_color=colors, text=texts, textposition="outside",
-            cliponaxis=False, textfont=dict(size=13), width=0.58,
-        )
-    )
-    fig.add_vline(x=0, line_width=1.4, line_dash="dash", line_color="#94a3b8")
-    fig.update_yaxes(autorange="reversed", tickfont=dict(size=13))
-    fig.update_xaxes(
-        range=[-max_abs - pad, max_abs + pad],
-        tickprefix="$", tickformat=",.0f", showgrid=True, zeroline=False,
-    )
-    fig.update_layout(showlegend=False)
-    return style(fig, dark, f"Where the ${pred:,.0f} comes from (feature breakdown)",
-                 h=max(380, 42 * len(labels) + 110))
-
-
 def fig_waterfall_with_baseline(base, contrib, pred, input_df, dark):
-    """Full Waterfall: starts at Baseline and shows ALL features ending at the exact final price."""
+    """Single Waterfall: starts at Baseline and shows ALL features ending at the exact final price."""
     labels = ["Starting price (avg car)"]
     deltas = []
     for f, v in contrib.items():
@@ -551,31 +510,14 @@ elif page == PAGES[1]:
         st.info("Run a prediction first from **Predict Price**.")
         st.stop()
     base, contrib, method = res["xai"]
-
-    mode = st.radio(
-        "Chart view",
-        ["Simple breakdown (of predicted price)", "Cumulative Waterfall (with Baseline)"],
-        horizontal=True,
+    st.markdown(
+        '<div class="sec"><b>🔍 How every feature builds up to the final price</b><br>'
+        '<span style="font-size:13px;opacity:.8">Starts from the average baseline price, then adds every feature '
+        'step by step (<span style="color:#10b981">green</span> = raised, '
+        '<span style="color:#f43f5e">red</span> = lowered) until it reaches the final price.</span></div>',
+        unsafe_allow_html=True,
     )
-
-    if mode == "Simple breakdown (of predicted price)":
-        st.markdown(
-            f'<div class="sec"><b>🔍 Where the ${res["prediction"]:,.0f} comes from</b><br>'
-            '<span style="font-size:13px;opacity:.8">Shows how much each entered feature raised '
-            '(<span style="color:#10b981">green</span>) or lowered (<span style="color:#f43f5e">red</span>) '
-            'the price and its share (%) of total feature shifts.</span></div>',
-            unsafe_allow_html=True,
-        )
-        st.plotly_chart(fig_breakdown(contrib, res["prediction"], res["df"], dark), width="stretch")
-    else:
-        st.markdown(
-            '<div class="sec"><b>🔍 How every feature builds up to the final price</b><br>'
-            '<span style="font-size:13px;opacity:.8">Starts from the average baseline price, then adds every feature '
-            'step by step (<span style="color:#10b981">green</span> = raised, '
-            '<span style="color:#f43f5e">red</span> = lowered) until it reaches the final price.</span></div>',
-            unsafe_allow_html=True,
-        )
-        st.plotly_chart(fig_waterfall_with_baseline(base, contrib, res["prediction"], res["df"], dark), width="stretch")
+    st.plotly_chart(fig_waterfall_with_baseline(base, contrib, res["prediction"], res["df"], dark), width="stretch")
 
 # ============================== Page 3: Feature table ==============================
 else:
