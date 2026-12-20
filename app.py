@@ -1,961 +1,540 @@
+"""AutoVal AI · Premium Edition
+Run:  pip install streamlit plotly joblib pandas numpy scikit-learn
+      streamlit run app.py
+Keep used_car_price_model.joblib in the same folder.
+"""
 import joblib
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
-# ==============================================================================
-# Page Config
-# ==============================================================================
-st.set_page_config(
-    page_title="AutoVal AI · Used Car Price & XAI",
-    page_icon="🚗",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+st.set_page_config(page_title="AutoVal AI · Premium", page_icon="🚗", layout="wide",
+                   initial_sidebar_state="expanded")
 
-HERO_CAR_IMAGE = "https://images.unsplash.com/photo-1544636331-e26879cd4d9b?auto=format&fit=crop&w=1800&q=85"
-
-if "dark_mode" not in st.session_state:
-    st.session_state["dark_mode"] = True
-
-# ==============================================================================
-# Theme Palette Helper
-# ==============================================================================
-def apply_theme_css(dark_mode: bool):
-    if dark_mode:
-        app_bg = "radial-gradient(circle at top right, #132238 0%, #0b111b 55%, #070b12 100%)"
-        text_main = "#e6edf7"
-        sidebar_bg = "linear-gradient(180deg, #0d1624 0%, #090f1a 100%)"
-        border_col = "rgba(148, 163, 184, 0.18)"
-        brand_title = "#f8fafc"
-        brand_sub = "#7dd3fc"
-        card_bg = "linear-gradient(145deg, rgba(20, 32, 52, 0.88), rgba(11, 18, 30, 0.94))"
-        section_bg = "rgba(15, 23, 42, 0.68)"
-        kpi_val = "#f8fafc"
-        kpi_label = "#94a3b8"
-        kpi_note = "#64748b"
-    else:
-        app_bg = "linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 50%, #f8fafc 100%)"
-        text_main = "#0f172a"
-        sidebar_bg = "linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)"
-        border_col = "rgba(15, 23, 42, 0.14)"
-        brand_title = "#0f172a"
-        brand_sub = "#0284c7"
-        card_bg = "linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(241, 245, 249, 0.96))"
-        section_bg = "rgba(255, 255, 255, 0.88)"
-        kpi_val = "#0f172a"
-        kpi_label = "#475569"
-        kpi_note = "#64748b"
-
-    st.markdown(
-        f"""
-        <style>
-            .stApp {{
-                background: {app_bg};
-                color: {text_main};
-            }}
-            [data-testid="stSidebar"] {{
-                background: {sidebar_bg};
-                border-right: 1px solid {border_col};
-            }}
-            .brand-box {{
-                padding: 10px 6px 16px 6px;
-                border-bottom: 1px solid {border_col};
-                margin-bottom: 14px;
-            }}
-            .brand-title {{
-                font-size: 22px;
-                font-weight: 800;
-                color: {brand_title};
-                margin: 0;
-            }}
-            .brand-sub {{
-                font-size: 12px;
-                color: {brand_sub};
-                margin: 2px 0 0 0;
-                letter-spacing: 0.4px;
-            }}
-            .hero-wrapper {{
-                position: relative;
-                width: 100%;
-                height: 390px;
-                border-radius: 22px;
-                overflow: hidden;
-                border: 1px solid {border_col};
-                box-shadow: 0 22px 48px rgba(0, 0, 0, 0.30);
-                margin-bottom: 26px;
-                background: #0f172a;
-            }}
-            .hero-img {{
-                position: absolute;
-                inset: 0;
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-                object-position: center center;
-                display: block;
-                filter: brightness(0.80) contrast(1.06);
-            }}
-            .hero-overlay {{
-                position: absolute;
-                inset: 0;
-                background: linear-gradient(90deg, rgba(7, 11, 18, 0.84) 0%, rgba(7, 11, 18, 0.36) 55%, rgba(7, 11, 18, 0.08) 100%);
-                display: flex;
-                flex-direction: column;
-                justify-content: flex-end;
-                padding: 34px 40px;
-            }}
-            .hero-badge {{
-                display: inline-block;
-                width: fit-content;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.8px;
-                color: #7dd3fc;
-                background: rgba(56, 189, 248, 0.18);
-                border: 1px solid rgba(56, 189, 248, 0.45);
-                padding: 5px 13px;
-                border-radius: 999px;
-                margin-bottom: 12px;
-            }}
-            .hero-title {{
-                font-size: 40px;
-                font-weight: 800;
-                margin: 0 0 8px 0;
-                color: #f8fafc;
-            }}
-            .hero-sub {{
-                font-size: 15px;
-                color: #e2e8f0;
-                margin: 0;
-                max-width: 600px;
-            }}
-            .kpi-card {{
-                background: {card_bg};
-                border: 1px solid {border_col};
-                border-radius: 16px;
-                padding: 20px 24px;
-                box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14);
-            }}
-            .kpi-label {{
-                font-size: 11px;
-                font-weight: 700;
-                text-transform: uppercase;
-                letter-spacing: 0.7px;
-                color: {kpi_label};
-                margin-bottom: 6px;
-            }}
-            .kpi-value {{
-                font-size: 32px;
-                font-weight: 800;
-                color: {kpi_val};
-                margin: 0;
-            }}
-            .kpi-value-accent {{
-                color: #0284c7;
-            }}
-            .kpi-note {{
-                font-size: 12px;
-                color: {kpi_note};
-                margin-top: 4px;
-            }}
-            .section-header {{
-                background: {section_bg};
-                border: 1px solid {border_col};
-                border-radius: 14px;
-                padding: 16px 20px;
-                margin: 8px 0 16px 0;
-                color: {text_main};
-            }}
-            div[data-testid="stDataFrame"] {{
-                border-radius: 12px;
-                overflow: hidden;
-                border: 1px solid {border_col};
-            }}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-# ==============================================================================
-# Constants & Realistic Defaults
-# ==============================================================================
+HERO = "https://images.unsplash.com/photo-1544636331-e26879cd4d9b?auto=format&fit=crop&w=1800&q=85"
 REFERENCE_YEAR = 2022
-ENGINEERED_FEATURES = {"car_age", "mileage_per_year"}
-REQUIRED_FEATURES = ["year", "mileage", "make_name"]
+ENGINEERED = {"car_age", "mileage_per_year"}
+REQUIRED = ["year", "mileage", "make_name"]
+BAD = ("", "nan", "None", "N/A", "Unknown")
 
-DEFAULT_VALUES = {
-    "year": 2019,
-    "mileage": 45000.0,
-    "make_name": "Toyota",
-    "model_name": "Camry",
-    "body_type": "Sedan",
-    "fuel_type": "Gasoline",
-    "transmission": "Automatic",
-    "wheel_system": "FWD",
-    "horsepower": 203.0,
-    "engine_displacement": 2.5,
-    "city_fuel_economy": 28.0,
-    "highway_fuel_economy": 39.0,
-    "combine_mpg": 32.0,
-    "fuel_tank_volume": 15.8,
-    "width": 72.4,
-    "height": 56.9,
-    "length": 192.1,
-    "wheelbase": 111.2,
-    "back_legroom": 38.0,
-    "front_legroom": 42.1,
-    "maximum_seating": 5.0,
-    "franchise_dealer": 1.0,
-    "is_new": 0.0,
-    "owner_count": 1.0,
-    "seller_rating": 4.4,
-    "daysonmarket": 35.0,
+DEFAULTS = {
+    "year": 2019, "mileage": 45000.0, "make_name": "Mercedes-Benz", "model_name": "C-Class",
+    "body_type": "Sedan", "fuel_type": "Gasoline", "transmission": "Automatic", "wheel_system": "RWD",
+    "horsepower": 255.0, "engine_displacement": 2.0, "city_fuel_economy": 24.0,
+    "highway_fuel_economy": 35.0, "combine_mpg": 28.0, "fuel_tank_volume": 17.4, "width": 71.6,
+    "height": 56.8, "length": 186.8, "wheelbase": 111.8, "back_legroom": 35.2, "front_legroom": 41.7,
+    "maximum_seating": 5.0, "franchise_dealer": 1.0, "is_new": 0.0, "owner_count": 1.0,
+    "seller_rating": 4.6, "daysonmarket": 32.0, "latitude": 34.05, "longitude": -118.24,
+}
+NUMERIC_HINTS = set(DEFAULTS) | ENGINEERED
+
+PRESETS = {
+    "🏎️ Luxury Sedan": {},
+    "🚙 Family SUV": {"make_name": "Toyota", "model_name": "RAV4", "body_type": "SUV", "wheel_system": "AWD",
+                      "year": 2020, "mileage": 38000.0, "horsepower": 203.0, "maximum_seating": 5.0},
+    "🚗 Economy Hatch": {"make_name": "Honda", "model_name": "Civic", "body_type": "Hatchback",
+                         "wheel_system": "FWD", "year": 2017, "mileage": 78000.0, "horsepower": 158.0},
 }
 
-NUMERIC_HINTS = {
-    "year",
-    "mileage",
-    "car_age",
-    "mileage_per_year",
-    "horsepower",
-    "engine_displacement",
-    "city_fuel_economy",
-    "highway_fuel_economy",
-    "combine_mpg",
-    "fuel_tank_volume",
-    "width",
-    "height",
-    "length",
-    "wheelbase",
-    "back_legroom",
-    "front_legroom",
-    "maximum_seating",
-    "franchise_dealer",
-    "is_new",
-    "owner_count",
-    "seller_rating",
-    "daysonmarket",
-}
+for k, v in {"dark": True, "scenarios": []}.items():
+    st.session_state.setdefault(k, v)
 
 
-# ==============================================================================
-# Bundle Loading & Schema Inspection
-# ==============================================================================
+# ============================== Theme ==============================
+def apply_theme(dark: bool):
+    t = dict(
+        bg="radial-gradient(circle at 85% 0%, #172a46 0%, #0b1220 55%, #060a12 100%)", txt="#e2e8f0",
+        side="linear-gradient(180deg,#0e1726,#080d16)", bd="rgba(148,163,184,.16)",
+        card="linear-gradient(160deg,rgba(22,35,56,.85),rgba(10,17,30,.94))", sec="rgba(15,23,42,.72)",
+        val="#f8fafc", lab="#94a3b8", acc="#38bdf8",
+    ) if dark else dict(
+        bg="linear-gradient(145deg,#f8fafc,#eef2f6 55%,#e2e8f0)", txt="#0f172a",
+        side="linear-gradient(180deg,#fff,#f8fafc)", bd="rgba(15,23,42,.12)",
+        card="linear-gradient(160deg,#fff,#f8fafc)", sec="rgba(255,255,255,.92)",
+        val="#0f172a", lab="#475569", acc="#0284c7",
+    )
+    st.markdown(f"""<style>
+    .stApp{{background:{t['bg']};color:{t['txt']}}}
+    [data-testid="stSidebar"]{{background:{t['side']};border-right:1px solid {t['bd']}}}
+    .brand-title{{font-size:23px;font-weight:800;margin:0;color:{t['val']}}}
+    .brand-sub{{font-size:11px;font-weight:700;letter-spacing:.9px;color:{t['acc']};margin:3px 0 14px}}
+    .hero{{position:relative;height:340px;border-radius:24px;overflow:hidden;border:1px solid {t['bd']};
+           box-shadow:0 24px 56px rgba(0,0,0,.28);margin-bottom:22px;background:#0f172a}}
+    .hero img{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.8) contrast(1.06)}}
+    .hero .ov{{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;padding:34px 42px;
+               background:linear-gradient(90deg,rgba(6,10,18,.9),rgba(6,10,18,.4) 58%,rgba(6,10,18,.05))}}
+    .badge{{width:fit-content;font-size:11px;font-weight:700;letter-spacing:.9px;color:#7dd3fc;
+            background:rgba(56,189,248,.16);border:1px solid rgba(56,189,248,.45);padding:5px 13px;border-radius:999px;margin-bottom:10px}}
+    .hero h1{{font-size:40px;font-weight:800;margin:0 0 6px;color:#f8fafc}}
+    .hero p{{font-size:15px;color:#e2e8f0;margin:0;max-width:640px}}
+    .kpi{{background:{t['card']};border:1px solid {t['bd']};border-radius:18px;padding:18px 22px;
+          box-shadow:0 12px 28px rgba(0,0,0,.12);height:100%}}
+    .kpi .l{{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:{t['lab']}}}
+    .kpi .v{{font-size:30px;font-weight:800;margin:4px 0 0;color:{t['val']}}}
+    .kpi .v.a{{color:{t['acc']}}} .kpi .n{{font-size:12px;color:{t['lab']};margin-top:2px}}
+    .sec{{background:{t['sec']};border:1px solid {t['bd']};border-radius:16px;padding:14px 20px;margin:6px 0 14px}}
+    .deal{{border-radius:14px;padding:12px 18px;margin:12px 0;font-weight:600;border:1px solid {t['bd']}}}
+    </style>""", unsafe_allow_html=True)
+
+
+# ============================== Schema inspection ==============================
 @st.cache_resource
-def load_bundle(path: str = "used_car_price_model.joblib"):
+def load_bundle(path="used_car_price_model.joblib"):
     raw = joblib.load(path)
-    if isinstance(raw, dict):
-        return raw
-    return {"model": raw}
+    return raw if isinstance(raw, dict) else {"model": raw}
 
 
-def extract_column_transformer_types(model, bundle: dict):
-    num_cols = set()
-    cat_cols = set()
+def find_ct(obj):
+    if obj is None:
+        return None
+    if hasattr(obj, "transformers_"):
+        return obj
+    if hasattr(obj, "named_steps"):
+        for s in obj.named_steps.values():
+            if hasattr(s, "transformers_"):
+                return s
+    return None
 
-    for obj in [model, bundle.get("preprocessor")]:
-        if obj is None:
-            continue
-        ct = None
-        if hasattr(obj, "transformers_"):
-            ct = obj
-        elif hasattr(obj, "named_steps"):
-            for step in obj.named_steps.values():
-                if hasattr(step, "transformers_"):
-                    ct = step
-                    break
+
+def column_types(model, bundle):
+    num, cat = set(), set()
+    for obj in (model, bundle.get("preprocessor")):
+        ct = find_ct(obj)
         if ct is None:
             continue
-
-        for name, transformer, cols in ct.transformers_:
-            if name == "remainder" and transformer == "drop":
+        for name, tr, cols in ct.transformers_:
+            if (name == "remainder" and tr == "drop") or cols is None or isinstance(cols, slice):
                 continue
-            if cols is None or isinstance(cols, slice):
-                continue
-            col_list = list(cols) if isinstance(cols, (list, tuple, np.ndarray, pd.Index)) else [cols]
-            t_str = str(transformer).lower()
-            is_num = (
-                any(k in t_str for k in ["num", "scaler", "imputer", "numeric"])
-                and "onehot" not in t_str
-                and "cat" not in t_str
-            )
-            if hasattr(transformer, "named_steps"):
-                step_names = " ".join(transformer.named_steps.keys()).lower()
-                if "onehot" in step_names or "encoder" in step_names:
+            cl = list(cols) if isinstance(cols, (list, tuple, np.ndarray, pd.Index)) else [cols]
+            s = str(tr).lower()
+            is_num = any(k in s for k in ("num", "scaler", "imputer")) and "onehot" not in s and "cat" not in s
+            if hasattr(tr, "named_steps"):
+                steps = " ".join(tr.named_steps).lower()
+                if "onehot" in steps or "encoder" in steps:
                     is_num = False
-                elif "scaler" in step_names or "imputer" in step_names:
+                elif "scaler" in steps or "imputer" in steps:
                     is_num = True
-            for c in col_list:
-                if is_num:
-                    num_cols.add(c)
-                else:
-                    cat_cols.add(c)
-
-    return num_cols, cat_cols
+            (num if is_num else cat).update(cl)
+    return num, cat
 
 
-def extract_known_categories(model, bundle: dict, background_X: pd.DataFrame | None, col: str) -> list[str]:
-    options = []
-    for obj in [model, bundle.get("preprocessor")]:
-        if obj is None:
-            continue
-        ct = None
-        if hasattr(obj, "transformers_"):
-            ct = obj
-        elif hasattr(obj, "named_steps"):
-            for step in obj.named_steps.values():
-                if hasattr(step, "transformers_"):
-                    ct = step
-                    break
+def known_categories(model, bundle, bg, col):
+    for obj in (model, bundle.get("preprocessor")):
+        ct = find_ct(obj)
         if ct is None:
             continue
-
-        for _, transformer, cols in ct.transformers_:
-            col_list = list(cols) if isinstance(cols, (list, tuple, np.ndarray, pd.Index)) else []
-            if col not in col_list:
+        for _, tr, cols in ct.transformers_:
+            cl = list(cols) if isinstance(cols, (list, tuple, np.ndarray, pd.Index)) else []
+            if col not in cl:
                 continue
-            idx = col_list.index(col)
-            ohe = transformer
-            if hasattr(transformer, "named_steps"):
-                for step in transformer.named_steps.values():
-                    if hasattr(step, "categories_"):
-                        ohe = step
-                        break
-            if hasattr(ohe, "categories_") and idx < len(ohe.categories_):
-                options = sorted({str(v) for v in ohe.categories_[idx] if pd.notna(v) and str(v).strip() != ""})
-                break
-        if options:
-            break
-
-    if not options and isinstance(background_X, pd.DataFrame) and col in background_X.columns:
-        vals = background_X[col].dropna().astype(str).unique().tolist()
-        options = sorted([v for v in vals if v not in ("", "nan", "None", "N/A", "Unknown")])
-
-    return options
+            enc = tr
+            if hasattr(tr, "named_steps"):
+                enc = next((s for s in tr.named_steps.values() if hasattr(s, "categories_")), tr)
+            i = cl.index(col)
+            if hasattr(enc, "categories_") and i < len(enc.categories_):
+                opts = sorted({str(v) for v in enc.categories_[i] if pd.notna(v) and str(v).strip()})
+                if opts:
+                    return opts
+    if isinstance(bg, pd.DataFrame) and col in bg.columns:
+        return sorted(v for v in bg[col].dropna().astype(str).unique() if v not in BAD)
+    return []
 
 
-def is_numeric_feature(col: str, background_X: pd.DataFrame | None, ct_num_cols: set, ct_cat_cols: set) -> bool:
-    if col in ct_num_cols and col not in ct_cat_cols:
+def is_numeric(col, bg, num, cat):
+    if col in num and col not in cat:
         return True
-    if col in ct_cat_cols and col not in ct_num_cols:
+    if col in cat and col not in num:
         return False
     if col in NUMERIC_HINTS:
         return True
-    if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
-        series = background_X[col]
-        if pd.api.types.is_numeric_dtype(series):
-            return True
-        converted = pd.to_numeric(series, errors="coerce")
-        if converted.notna().mean() > 0.8:
-            return True
-    val = DEFAULT_VALUES.get(col)
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+    if isinstance(bg, pd.DataFrame) and col in bg.columns:
+        s = bg[col]
+        return pd.api.types.is_numeric_dtype(s) or pd.to_numeric(s, errors="coerce").notna().mean() > 0.8
+    return isinstance(DEFAULTS.get(col), (int, float))
 
 
-def get_default_for_feature(col: str, background_X: pd.DataFrame | None, numeric: bool):
-    if col in DEFAULT_VALUES:
-        val = DEFAULT_VALUES[col]
-        if numeric and isinstance(val, str):
-            return 1.0
-        return val
-    if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
-        ref = background_X[col]
+def default_for(col, bg, numeric):
+    if col in DEFAULTS:
+        v = DEFAULTS[col]
+        return 1.0 if numeric and isinstance(v, str) else v
+    if isinstance(bg, pd.DataFrame) and col in bg.columns:
         if numeric:
-            converted = pd.to_numeric(ref, errors="coerce")
-            med = converted.median()
-            return float(med) if pd.notna(med) else 1.0
-        mode = ref.dropna().astype(str)
-        mode = mode[~mode.isin(["", "nan", "None", "N/A", "Unknown"])]
-        vc = mode.value_counts()
-        return str(vc.index[0]) if len(vc) > 0 else "Toyota"
-    if col == "mileage":
-        return 45000.0
-    if col == "year":
-        return 2019
-    return 1.0 if numeric else "Unknown"
+            med = pd.to_numeric(bg[col], errors="coerce").median()
+            return float(med) if pd.notna(med) and med != 0 else 1.0
+        vc = bg[col].dropna().astype(str)
+        vc = vc[~vc.isin(BAD)].value_counts()
+        return str(vc.index[0]) if len(vc) else "Standard"
+    return 1.0 if numeric else "Standard"
 
 
-def build_input_df(
-    values: dict,
-    features: list[str] | None,
-    background_X: pd.DataFrame | None,
-    ct_num_cols: set,
-    ct_cat_cols: set,
-) -> pd.DataFrame:
-    row = dict(values)
-    year = float(row.get("year", REFERENCE_YEAR))
-    mileage = float(row.get("mileage", 0.0))
-    car_age = max(0.0, REFERENCE_YEAR - year)
-    row["car_age"] = car_age
-    row["mileage_per_year"] = mileage / max(1.0, car_age)
-
-    df = pd.DataFrame([row])
-    if features:
-        for col in features:
-            if col not in df.columns:
-                df[col] = np.nan
-        df = df[features]
-
-        for col in features:
-            numeric = is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols)
-            if numeric:
-                df[col] = pd.to_numeric(df[col], errors="coerce")
-                if df[col].isna().all():
-                    default_num = get_default_for_feature(col, background_X, True)
-                    df[col] = float(default_num) if pd.notna(default_num) else np.nan
-            else:
-                df[col] = df[col].astype(str)
-                df.loc[df[col].isin(["", "nan", "None", "N/A"]), col] = np.nan
+# ============================== Prediction helpers ==============================
+def add_engineered(df: pd.DataFrame) -> pd.DataFrame:
+    age = (REFERENCE_YEAR - pd.to_numeric(df["year"], errors="coerce")).clip(lower=0)
+    df["car_age"] = age
+    df["mileage_per_year"] = pd.to_numeric(df["mileage"], errors="coerce") / age.clip(lower=1)
     return df
 
 
-def compute_waterfall_contributions(bundle: dict, input_df: pd.DataFrame, prediction: float):
-    model = bundle.get("model")
-    preprocessor = bundle.get("preprocessor")
-    background_X = bundle.get("background_X")
-    base_value = float(bundle.get("baseline_price", prediction))
+def build_input_df(values, features, bg, num, cat):
+    df = add_engineered(pd.DataFrame([dict(values)]))
+    if features:
+        for c in features:
+            if c not in df.columns:
+                df[c] = np.nan
+        df = df[list(features)]
+        for c in features:
+            if is_numeric(c, bg, num, cat):
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+                if df[c].isna().all():
+                    df[c] = float(default_for(c, bg, True))
+            else:
+                df[c] = df[c].astype(str)
+                df.loc[df[c].isin(BAD), c] = np.nan
+    return df
 
+
+def safe_predict(model, df):
+    try:
+        return np.asarray(model.predict(df), dtype=float).reshape(-1)
+    except Exception:
+        return np.full(len(df), np.nan)
+
+
+def sweep(model, df, col, values):
+    """Batch-predict the current row while varying one column (fast, one model call)."""
+    rep = pd.concat([df] * len(values), ignore_index=True)
+    rep[col] = list(values)
+    if col in ("year", "mileage") and {"car_age", "mileage_per_year"} <= set(rep.columns):
+        add_engineered(rep)
+    return safe_predict(model, rep)
+
+
+def contributions(bundle, input_df, prediction, bg, num, cat):
+    """Attribution per feature. SHAP for tree models, else order-averaged marginal attribution."""
+    model, pre = bundle["model"], bundle.get("preprocessor")
+    base_default = float(bundle.get("baseline_price", prediction))
     try:
         import shap
-
-        if preprocessor is not None and isinstance(background_X, pd.DataFrame):
-            X_bg_t = preprocessor.transform(background_X)
-            X_in_t = preprocessor.transform(input_df)
-            feature_names = (
-                list(preprocessor.get_feature_names_out())
-                if hasattr(preprocessor, "get_feature_names_out")
-                else [f"f_{i}" for i in range(X_in_t.shape[1])]
-            )
-            est = model.named_steps.get("model", model) if hasattr(model, "named_steps") else model
-            explainer = shap.Explainer(est, X_bg_t, feature_names=feature_names)
-            shap_vals = explainer(X_in_t)
-            vals = np.asarray(shap_vals.values)[0]
-            base_val = float(np.asarray(shap_vals.base_values).reshape(-1)[0])
-
-            grouped = {col: 0.0 for col in input_df.columns}
-            for name, v in zip(feature_names, vals):
-                clean = name.split("__")[-1]
-                matched = next((col for col in input_df.columns if clean == col or clean.startswith(col + "_")), None)
-                target = matched if matched else clean.split("_")[0]
-                grouped[target] = grouped.get(target, 0.0) + float(v)
-            return base_val, grouped, "SHAP Explainer"
+        est = model.named_steps.get("model", model) if hasattr(model, "named_steps") else model
+        tree = est.__class__.__name__.lower().startswith(
+            ("xgb", "lgbm", "catboost", "randomforest", "extratrees", "histgradient"))
+        if pre is not None and tree:
+            X = pre.transform(input_df)
+            names = list(pre.get_feature_names_out()) if hasattr(pre, "get_feature_names_out") else []
+            ex = shap.TreeExplainer(est)
+            vals = np.asarray(ex.shap_values(X))[0]
+            grouped = {c: 0.0 for c in input_df.columns}
+            for n, v in zip(names, vals):
+                clean = n.split("__")[-1]
+                tgt = next((c for c in input_df.columns if clean == c or clean.startswith(c + "_")), clean)
+                grouped[tgt] = grouped.get(tgt, 0.0) + float(v)
+            return float(np.asarray(ex.expected_value).reshape(-1)[0]), grouped, "SHAP TreeExplainer"
     except Exception:
         pass
 
-    try:
-        import shap
+    cols = list(input_df.columns)
+    ref_vals = {c: default_for(c, bg, is_numeric(c, bg, num, cat)) for c in cols}
+    ref = build_input_df(ref_vals, cols, bg, num, cat).iloc[0].to_dict()
+    cur = input_df.iloc[0].to_dict()
 
-        bg = background_X if isinstance(background_X, pd.DataFrame) and len(background_X) > 0 else input_df
-        masker = shap.maskers.Independent(bg, max_samples=50)
-        explainer = shap.PermutationExplainer(lambda X: model.predict(pd.DataFrame(X, columns=input_df.columns)), masker)
-        sv = explainer(input_df)
-        vals = np.asarray(sv.values)[0]
-        base_val = float(np.asarray(sv.base_values).reshape(-1)[0])
-        contributions = {col: float(v) for col, v in zip(input_df.columns, vals)}
-        return base_val, contributions, "SHAP Permutation (Model-Agnostic)"
-    except Exception:
-        pass
+    def states(order):
+        rows, s = [dict(ref)], dict(ref)
+        for c in order:
+            s = {**s, c: cur[c]}
+            rows.append(s)
+        return pd.DataFrame(rows)
 
-    contributions = {}
-    for col in input_df.columns:
-        cur_val = input_df[col].iloc[0]
-        perturbed = input_df.copy()
-        if pd.api.types.is_numeric_dtype(perturbed[col]) and pd.notna(cur_val):
-            delta_x = float(cur_val) * 0.10 if float(cur_val) != 0 else 1.0
-            perturbed[col] = float(cur_val) + delta_x
-            try:
-                alt_pred = float(model.predict(perturbed)[0])
-                contributions[col] = alt_pred - prediction
-            except Exception:
-                contributions[col] = 0.0
-        else:
-            contributions[col] = 0.0
-
-    return base_value, contributions, "Local Sensitivity Fallback (+10% Perturbation)"
+    fwd, rev = states(cols), states(cols[::-1])
+    p_f, p_r = safe_predict(model, fwd), safe_predict(model, rev)
+    if np.isnan(p_f).any() or np.isnan(p_r).any():
+        return base_default, {c: 0.0 for c in cols}, "Fallback (no attribution)"
+    d_f = dict(zip(cols, np.diff(p_f)))
+    d_r = dict(zip(cols[::-1], np.diff(p_r)))
+    return float(p_f[0]), {c: (d_f[c] + d_r[c]) / 2 for c in cols}, "Order-averaged marginal attribution"
 
 
-def plot_waterfall(base_value: float, contributions: dict, prediction: float, dark_mode: bool, top_n: int | None = None):
-    items = sorted(contributions.items(), key=lambda kv: abs(kv[1]), reverse=True)
-    if top_n is not None and len(items) > top_n:
-        top_items = items[:top_n]
-        other_sum = sum(v for _, v in items[top_n:])
-        if abs(other_sum) > 1e-6:
-            top_items.append(("Other features", other_sum))
-    else:
-        top_items = items
-
-    labels = ["Base Price"] + [k.replace("_", " ").title() for k, _ in top_items] + ["Predicted"]
-
-    running = base_value
-    bottoms = [0.0]
-    heights = [base_value]
-    colors = ["#64748b"]
-
-    for _, delta in top_items:
-        if delta >= 0:
-            bottoms.append(running)
-            heights.append(delta)
-            colors.append("#22c55e")
-        else:
-            bottoms.append(running + delta)
-            heights.append(abs(delta))
-            colors.append("#ef4444")
-        running += delta
-
-    bottoms.append(0.0)
-    heights.append(prediction)
-    colors.append("#0ea5e9")
-
-    bg_color = "#0f172a" if dark_mode else "#ffffff"
-    fg_color = "#f1f5f9" if dark_mode else "#0f172a"
-    sub_fg = "#cbd5e1" if dark_mode else "#334155"
-    grid_col = "#334155" if dark_mode else "#cbd5e1"
-    edge_col = "#1e293b" if dark_mode else "#e2e8f0"
-
-    fig_w = max(11.5, min(22.0, 0.72 * len(labels) + 3.0))
-    plt.style.use("dark_background" if dark_mode else "default")
-    fig, ax = plt.subplots(figsize=(fig_w, 5.4))
-    fig.patch.set_facecolor(bg_color)
-    ax.set_facecolor(bg_color)
-
-    x = np.arange(len(labels))
-    bars = ax.bar(x, heights, bottom=bottoms, color=colors, width=0.58, edgecolor=edge_col, linewidth=0.9, zorder=3)
-
-    connector_y = base_value
-    for i, (_, delta) in enumerate(top_items):
-        ax.plot([i + 0.29, i + 1 - 0.29], [connector_y, connector_y], linestyle="--", color="#64748b", linewidth=1.0, zorder=2)
-        connector_y += delta
-    if top_items:
-        ax.plot(
-            [len(top_items) + 0.29, len(labels) - 1 - 0.29],
-            [connector_y, connector_y],
-            linestyle="--",
-            color="#64748b",
-            linewidth=1.0,
-            zorder=2,
-        )
-
-    y_max = max([b + h for b, h in zip(bottoms, heights)] + [prediction, base_value, 1.0])
-    ax.set_ylim(0, y_max * 1.18)
-
-    for i, bar in enumerate(bars):
-        top_y = bottoms[i] + heights[i]
-        if i == 0:
-            txt = f"${base_value:,.0f}"
-        elif i == len(bars) - 1:
-            txt = f"${prediction:,.0f}"
-        else:
-            delta = top_items[i - 1][1]
-            txt = f"{'+' if delta >= 0 else '-'}${abs(delta):,.0f}"
-        ax.text(
-            bar.get_x() + bar.get_width() / 2,
-            top_y + y_max * 0.02,
-            txt,
-            ha="center",
-            va="bottom",
-            fontsize=8.2,
-            fontweight="bold",
-            color=fg_color,
-        )
-
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=32, ha="right", fontsize=8.8, color=sub_fg)
-    ax.set_ylabel("Price ($)", color=sub_fg, fontsize=10)
-    ax.set_title("Waterfall Price Attribution (All Features)", fontsize=13, fontweight="bold", color=fg_color, pad=14)
-    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v:,.0f}"))
-    ax.grid(axis="y", linestyle=":", color=grid_col, alpha=0.65, zorder=1)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_color(grid_col)
-    ax.spines["bottom"].set_color(grid_col)
-    plt.tight_layout()
+# ============================== Charts ==============================
+def style(fig, dark, title, h=420):
+    fig.update_layout(
+        template="plotly_dark" if dark else "plotly_white", height=h, title=dict(text=title, x=0.01),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=10, r=20, t=60, b=10),
+        font=dict(size=13), hoverlabel=dict(font_size=13))
     return fig
 
 
-def plot_make_comparison(model, input_df: pd.DataFrame, make_options: list[str], selected_make: str, dark_mode: bool):
-    sample_makes = list(dict.fromkeys([selected_make] + make_options[:10]))[:10]
-    rows = []
-    for mk in sample_makes:
-        temp = input_df.copy()
-        temp["make_name"] = mk
-        try:
-            pred_val = float(model.predict(temp)[0])
-        except Exception:
-            continue
-        rows.append((mk, pred_val))
-
-    rows.sort(key=lambda t: t[1], reverse=True)
-    labels = [r[0] for r in rows]
-    vals = [r[1] for r in rows]
-    colors = ["#0ea5e9" if lbl == selected_make else ("#475569" if dark_mode else "#94a3b8") for lbl in labels]
-
-    bg_color = "#0f172a" if dark_mode else "#ffffff"
-    fg_color = "#f8fafc" if dark_mode else "#0f172a"
-    grid_col = "#334155" if dark_mode else "#cbd5e1"
-
-    plt.style.use("dark_background" if dark_mode else "default")
-    fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    fig.patch.set_facecolor(bg_color)
-    ax.set_facecolor(bg_color)
-    bars = ax.barh(labels[::-1], vals[::-1], color=colors[::-1], height=0.6)
-    ax.set_title("Estimated Price by Make (Same Specs)", fontsize=11, fontweight="bold", color=fg_color, pad=10)
-    ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v:,.0f}"))
-    ax.grid(axis="x", linestyle=":", color=grid_col, alpha=0.6)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    for bar, val in zip(bars, vals[::-1]):
-        ax.text(val, bar.get_y() + bar.get_height() / 2, f"  ${val:,.0f}", va="center", fontsize=8.5, color=fg_color)
-    plt.tight_layout()
-    return fig
+def fig_waterfall(base, contrib, pred, dark, top=12):
+    items = sorted(((k, v) for k, v in contrib.items() if abs(v) > 1e-4), key=lambda kv: -abs(kv[1]))
+    if not items:
+        items = sorted(contrib.items(), key=lambda kv: -abs(kv[1]))[:top]
+    shown, rest = items[:top], sum(v for _, v in items[top:])
+    labels = ["Base Price"] + [k.replace("_", " ").title() for k, _ in shown]
+    deltas = [v for _, v in shown]
+    if abs(rest) > 1e-4:
+        labels.append("Other features")
+        deltas.append(rest)
+    labels.append("Predicted Price")
+    fig = go.Figure(go.Waterfall(
+        orientation="h", y=labels, x=[base] + deltas + [pred],
+        measure=["absolute"] + ["relative"] * len(deltas) + ["total"],
+        text=[f"${base:,.0f}"] + [f"{'+' if d >= 0 else '-'}${abs(d):,.0f}" for d in deltas] + [f"${pred:,.0f}"],
+        textposition="outside", connector=dict(line=dict(color="#64748b", dash="dot")),
+        increasing=dict(marker=dict(color="#10b981")), decreasing=dict(marker=dict(color="#f43f5e")),
+        totals=dict(marker=dict(color="#0ea5e9"))))
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(tickprefix="$", tickformat=",.0f")
+    return style(fig, dark, "Waterfall Price Attribution", h=max(420, 38 * len(labels) + 140))
 
 
-def plot_mileage_curve(model, input_df: pd.DataFrame, dark_mode: bool):
-    mileages = np.linspace(5000, 180000, 12)
-    preds = []
-    for m in mileages:
-        temp = input_df.copy()
-        if "mileage" in temp.columns:
-            temp["mileage"] = m
-        if "car_age" in temp.columns and "mileage_per_year" in temp.columns:
-            age = max(1.0, float(temp["car_age"].iloc[0]))
-            temp["mileage_per_year"] = m / age
-        try:
-            preds.append(float(model.predict(temp)[0]))
-        except Exception:
-            preds.append(np.nan)
-
-    bg_color = "#0f172a" if dark_mode else "#ffffff"
-    fg_color = "#f8fafc" if dark_mode else "#0f172a"
-    sub_fg = "#cbd5e1" if dark_mode else "#334155"
-    grid_col = "#334155" if dark_mode else "#cbd5e1"
-
-    plt.style.use("dark_background" if dark_mode else "default")
-    fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    fig.patch.set_facecolor(bg_color)
-    ax.set_facecolor(bg_color)
-    ax.plot(mileages, preds, color="#0ea5e9", linewidth=2.4, marker="o", markersize=5)
-    ax.fill_between(mileages, preds, color="#0ea5e9", alpha=0.14)
-    ax.set_title("Price Sensitivity to Mileage", fontsize=11, fontweight="bold", color=fg_color, pad=10)
-    ax.set_xlabel("Mileage", color=sub_fg)
-    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v:,.0f}"))
-    ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v/1000:.0f}k"))
-    ax.grid(True, linestyle=":", color=grid_col, alpha=0.6)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    plt.tight_layout()
-    return fig
+def fig_makes(model, df, makes, sel, dark):
+    names = list(dict.fromkeys([sel] + makes[:14]))[:12]
+    p = sweep(model, df, "make_name", names)
+    d = sorted([(n, v) for n, v in zip(names, p) if not np.isnan(v)], key=lambda t: t[1])
+    fig = go.Figure(go.Bar(
+        x=[v for _, v in d], y=[n for n, _ in d], orientation="h",
+        marker_color=["#0ea5e9" if n == sel else "#64748b" for n, _ in d],
+        text=[f"${v:,.0f}" for _, v in d], textposition="outside"))
+    fig.update_xaxes(tickprefix="$", tickformat=",.0f")
+    return style(fig, dark, "Estimated Price by Make (same specs)")
 
 
-# ==============================================================================
-# Load Model Bundle & Initialize Session State Defaults
-# ==============================================================================
+def fig_curve(x, y, cur_x, cur_y, title, xlab, dark, fmt=",.0f"):
+    fig = go.Figure(go.Scatter(x=x, y=y, mode="lines+markers", fill="tozeroy", line=dict(color="#0ea5e9", width=3),
+                               fillcolor="rgba(14,165,233,.12)", name="Estimate"))
+    fig.add_trace(go.Scatter(x=[cur_x], y=[cur_y], mode="markers", name="Your car",
+                             marker=dict(size=14, color="#f59e0b", line=dict(width=2, color="white"))))
+    fig.update_yaxes(tickprefix="$", tickformat=",.0f", rangemode="tozero")
+    fig.update_xaxes(title=xlab, tickformat=fmt)
+    return style(fig, dark, title)
+
+
+def fig_range(pred, lo, hi, ask, dark):
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=[hi - lo], y=[""], base=[lo], orientation="h", marker_color="rgba(14,165,233,.35)",
+                         name="Fair range", hovertemplate=f"${lo:,.0f} – ${hi:,.0f}<extra></extra>"))
+    fig.add_vline(x=pred, line=dict(color="#0ea5e9", width=4), annotation_text="Estimate")
+    if ask:
+        fig.add_vline(x=ask, line=dict(color="#f59e0b", width=3, dash="dash"), annotation_text="Asking",
+                      annotation_position="bottom")
+    fig.update_xaxes(tickprefix="$", tickformat=",.0f", range=[min(lo, ask or lo) * 0.85, max(hi, ask or hi) * 1.1])
+    fig.update_layout(showlegend=False)
+    return style(fig, dark, "Fair Price Range", h=190)
+
+
+# ============================== Load model & state ==============================
 try:
     bundle = load_bundle()
 except Exception as exc:
     st.error(f"Failed to load used_car_price_model.joblib: {exc}")
     st.stop()
 
-model = bundle.get("model")
-features = bundle.get("features")
-background_X = bundle.get("background_X")
-
+model, features, bg = bundle.get("model"), bundle.get("features"), bundle.get("background_X")
 if model is None:
     st.error("Model object was not found inside used_car_price_model.joblib.")
     st.stop()
 
-ct_num_cols, ct_cat_cols = extract_column_transformer_types(model, bundle)
-active_features = list(features) if features else list(DEFAULT_VALUES.keys())
-required_present = [f for f in REQUIRED_FEATURES if f in active_features or f in DEFAULT_VALUES]
-optional_present = [f for f in active_features if f not in REQUIRED_FEATURES and f not in ENGINEERED_FEATURES]
-make_options = extract_known_categories(model, bundle, background_X, "make_name")
-
-for col in required_present + optional_present:
-    key = f"field_{col}"
-    numeric = is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols)
-    default_val = get_default_for_feature(col, background_X, numeric)
-    if col == "make_name" and make_options and str(default_val) not in make_options:
-        default_val = make_options[0]
-    if key not in st.session_state:
-        if col == "year":
-            st.session_state[key] = int(default_val)
-        elif numeric:
-            st.session_state[key] = float(default_val)
-        else:
-            st.session_state[key] = str(default_val)
-    else:
-        cur = st.session_state[key]
-        if numeric and isinstance(cur, str):
-            parsed = pd.to_numeric(cur, errors="coerce")
-            st.session_state[key] = (
-                int(parsed)
-                if col == "year" and pd.notna(parsed)
-                else (float(parsed) if pd.notna(parsed) else float(default_val))
-            )
-        elif not numeric and isinstance(cur, (int, float)):
-            st.session_state[key] = str(cur)
+num_cols, cat_cols = column_types(model, bundle)
+active = list(features) if features else list(DEFAULTS)
+optional = [f for f in active if f not in REQUIRED and f not in ENGINEERED]
+fields = REQUIRED + optional
+make_options = known_categories(model, bundle, bg, "make_name")
+NUM = {c: is_numeric(c, bg, num_cols, cat_cols) for c in fields}
+CAT_OPTS = {c: known_categories(model, bundle, bg, c) for c in fields if not NUM[c]}
 
 
-def get_current_values() -> dict:
-    vals = {}
-    for col in required_present + optional_present:
-        vals[col] = st.session_state[f"field_{col}"]
-    return vals
+def initial(col):
+    v = default_for(col, bg, NUM[col])
+    if col == "make_name" and make_options and str(v) not in make_options:
+        v = "Mercedes-Benz" if "Mercedes-Benz" in make_options else make_options[0]
+    if col == "year":
+        return int(v)
+    return float(v) if NUM[col] else str(v)
 
 
-def run_and_store_prediction():
-    user_values = get_current_values()
-    input_df = build_input_df(user_values, features, background_X, ct_num_cols, ct_cat_cols)
-    prediction = float(model.predict(input_df)[0])
-    st.session_state["last_prediction"] = prediction
-    st.session_state["last_input_df"] = input_df
-    st.session_state["last_values"] = dict(user_values)
+def reset_fields(overrides=None):
+    for c in fields:
+        st.session_state[f"field_{c}"] = initial(c)
+    for c, v in (overrides or {}).items():
+        k = f"field_{c}"
+        if k not in st.session_state:
+            continue
+        opts = CAT_OPTS.get(c) or (make_options if c == "make_name" else [])
+        if not NUM.get(c, True) and opts and str(v) not in opts:
+            continue
+        st.session_state[k] = int(v) if c == "year" else (float(v) if NUM.get(c, True) else str(v))
 
 
-if "last_prediction" not in st.session_state:
-    try:
-        run_and_store_prediction()
-    except Exception as exc:
-        st.session_state["last_error"] = str(exc)
+for c in fields:
+    if f"field_{c}" not in st.session_state:
+        st.session_state[f"field_{c}"] = initial(c)
+st.session_state.setdefault("asking", 0.0)
 
-# ==============================================================================
-# Collapsible Left Navigation Sidebar (Tabs + Theme Switcher)
-# ==============================================================================
+# ============================== Sidebar ==============================
 with st.sidebar:
-    st.markdown(
-        """
-        <div class="brand-box">
-            <p class="brand-title">🚘 AutoVal AI</p>
-            <p class="brand-sub">INTELLIGENT CAR VALUATION</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    page = st.radio(
-        "Workspace",
-        ["Predict Price", "Explainable AI (Waterfall)", "Feature Relationships"],
-        index=0,
-    )
+    st.markdown('<p class="brand-title">🚘 AutoVal AI</p><p class="brand-sub">PREMIUM · INTELLIGENT VALUATION</p>',
+                unsafe_allow_html=True)
+    st.markdown("**Quick presets**")
+    for name, ov in PRESETS.items():
+        st.button(name, use_container_width=True, key=f"pre_{name}", on_click=reset_fields, args=(ov,))
     st.markdown("---")
-    dark_mode = st.toggle("Dark Mode", value=st.session_state["dark_mode"], key="dark_mode_toggle")
-    st.session_state["dark_mode"] = dark_mode
+    st.number_input("💵 Asking price (optional)", min_value=0.0, step=500.0, key="asking",
+                    help="Enter a seller's price to get a deal verdict.")
     st.markdown("---")
-    if st.button("↺ Reset All Specs to Defaults", use_container_width=True):
-        for col in required_present + optional_present:
-            key = f"field_{col}"
-            numeric = is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols)
-            default_val = get_default_for_feature(col, background_X, numeric)
-            if col == "make_name" and make_options and str(default_val) not in make_options:
-                default_val = make_options[0]
-            if col == "year":
-                st.session_state[key] = int(default_val)
-            elif numeric:
-                st.session_state[key] = float(default_val)
-            else:
-                st.session_state[key] = str(default_val)
-        try:
-            run_and_store_prediction()
-        except Exception:
-            pass
-        st.rerun()
+    st.session_state["dark"] = st.toggle("Dark Mode", value=st.session_state["dark"])
+    st.button("↺ Reset all specs", use_container_width=True, on_click=reset_fields)
 
-apply_theme_css(st.session_state["dark_mode"])
+dark = st.session_state["dark"]
+apply_theme(dark)
 
-# ==============================================================================
-# Full-Width Premium Hero Banner
-# ==============================================================================
-st.markdown(
-    f"""
-    <div class="hero-wrapper">
-        <img class="hero-img" src="{HERO_CAR_IMAGE}" alt="Luxury Supercar" />
-        <div class="hero-overlay">
-            <div class="hero-badge">MACHINE LEARNING · EXPLAINABLE VALUATION</div>
-            <h1 class="hero-title">AutoVal AI</h1>
-            <p class="hero-sub">Instant used car price estimation powered by scikit-learn, interactive Waterfall attribution, and market sensitivity analytics.</p>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown(f"""<div class="hero"><img src="{HERO}" alt="car"/><div class="ov">
+<div class="badge">MACHINE LEARNING · EXPLAINABLE VALUATION</div><h1>AutoVal AI</h1>
+<p>Live used-car price estimation with fair-price range, deal check, explainable attribution and market sensitivity analytics.</p>
+</div></div>""", unsafe_allow_html=True)
 
-# ==============================================================================
-# Page 1: Predict Price
-# ==============================================================================
-if page == "Predict Price":
-    st.markdown("### Configure Vehicle Details")
-    c_req1, c_req2, c_req3 = st.columns(3)
-    with c_req1:
-        st.number_input("Year (Required)", min_value=1950, max_value=2026, step=1, key="field_year")
-    with c_req2:
-        st.number_input("Mileage (Required)", min_value=0.0, max_value=1000000.0, step=1000.0, key="field_mileage")
-    with c_req3:
+kpi_box = st.container()
+tab_val, tab_xai, tab_mkt, tab_cmp = st.tabs(
+    ["💰 Valuation", "🔍 Explain (Waterfall)", "📈 Market Insights", "⚖️ Compare Scenarios"])
+
+# ============================== Inputs ==============================
+with tab_val:
+    st.markdown("### Configure Vehicle")
+    c1, c2, c3 = st.columns(3)
+    c1.number_input("Year (Required)", min_value=1950, max_value=2026, step=1, key="field_year")
+    c2.number_input("Mileage (Required)", min_value=0.0, max_value=1_000_000.0, step=1000.0, key="field_mileage")
+    with c3:
         if make_options:
             if st.session_state["field_make_name"] not in make_options:
-                st.session_state["field_make_name"] = make_options[0]
-            st.selectbox("Make (Required)", options=make_options, key="field_make_name")
+                st.session_state["field_make_name"] = initial("make_name")
+            st.selectbox("Make (Required)", make_options, key="field_make_name")
         else:
             st.text_input("Make (Required)", key="field_make_name")
 
-    with st.expander("⚙️ Optional Specs (Pre-applied with realistic defaults)", expanded=True):
+    with st.expander("⚙️ Optional specs (pre-filled with realistic defaults)", expanded=False):
         cols = st.columns(3)
-        for i, col in enumerate(optional_present):
-            key = f"field_{col}"
+        for i, c in enumerate(optional):
+            k, label = f"field_{c}", c.replace("_", " ").title()
             with cols[i % 3]:
-                if is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols):
-                    st.number_input(col.replace("_", " ").title(), key=key)
+                if NUM[c]:
+                    st.number_input(label, key=k)
+                elif CAT_OPTS.get(c) and len(CAT_OPTS[c]) <= 60:
+                    if st.session_state[k] not in CAT_OPTS[c]:
+                        st.session_state[k] = CAT_OPTS[c][0]
+                    st.selectbox(label, CAT_OPTS[c], key=k)
                 else:
-                    opts = extract_known_categories(model, bundle, background_X, col)
-                    if opts and len(opts) <= 60:
-                        if st.session_state[key] not in opts:
-                            st.session_state[key] = opts[0]
-                        st.selectbox(col.replace("_", " ").title(), options=opts, key=key)
-                    else:
-                        st.text_input(col.replace("_", " ").title(), key=key)
+                    st.text_input(label, key=k)
 
-    if st.button("🚀 Predict Price", type="primary", use_container_width=True):
-        try:
-            run_and_store_prediction()
-            st.session_state.pop("last_error", None)
-        except Exception as exc:
-            st.session_state["last_error"] = str(exc)
+# ============================== Live prediction ==============================
+values = {c: st.session_state[f"field_{c}"] for c in fields}
+input_df = build_input_df(values, features, bg, num_cols, cat_cols)
+pred_arr = safe_predict(model, input_df)
+if np.isnan(pred_arr[0]):
+    st.error("Prediction failed for the current inputs. Check the model file and the specs.")
+    st.stop()
+prediction = float(pred_arr[0])
 
-    if "last_error" in st.session_state and "last_prediction" not in st.session_state:
-        st.error(f"Prediction failed: {st.session_state['last_error']}")
-        st.stop()
+err = float(bundle.get("mae", prediction * 0.08))  # use model MAE if saved, else an indicative ±8%
+lo, hi = max(0.0, prediction - err), prediction + err
+age = int(input_df["car_age"].iloc[0]) if "car_age" in input_df else max(0, REFERENCE_YEAR - int(values["year"]))
+mpy = float(input_df["mileage_per_year"].iloc[0]) if "mileage_per_year" in input_df else float(values["mileage"]) / max(1, age)
+ask = float(st.session_state["asking"])
 
-    prediction = float(st.session_state["last_prediction"])
-    input_df = st.session_state["last_input_df"]
-    user_values = st.session_state.get("last_values", get_current_values())
+with kpi_box:
+    k = st.columns(4)
+    cards = [
+        ("Predicted Price", f"${prediction:,.0f}", f"Range ${lo:,.0f} – ${hi:,.0f}", "a"),
+        ("Selected Make", f"{values['make_name']}", f"{values.get('model_name', '')}", ""),
+        (f"Car Age (ref. {REFERENCE_YEAR})", f"{age} yrs", "Derived from model year", ""),
+        ("Mileage / Year", f"{mpy:,.0f}", "Average annual usage", ""),
+    ]
+    for col, (l, v, n, a) in zip(k, cards):
+        col.markdown(f'<div class="kpi"><div class="l">{l}</div><p class="v {a}">{v}</p><div class="n">{n}</div></div>',
+                     unsafe_allow_html=True)
 
-    car_age = (
-        int(input_df["car_age"].iloc[0])
-        if "car_age" in input_df.columns
-        else max(0, REFERENCE_YEAR - int(user_values.get("year", REFERENCE_YEAR)))
-    )
-    mileage_per_year = (
-        float(input_df["mileage_per_year"].iloc[0])
-        if "mileage_per_year" in input_df.columns
-        else float(user_values.get("mileage", 0.0)) / max(1.0, car_age)
-    )
-
+# ============================== Valuation tab (results) ==============================
+with tab_val:
     st.markdown("---")
-    k1, k2, k3 = st.columns(3)
-    with k1:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Predicted Price</div>
-                <p class="kpi-value kpi-value-accent">${prediction:,.0f}</p>
-                <div class="kpi-note">Last calculated prediction</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with k2:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Car Age (Ref. {REFERENCE_YEAR})</div>
-                <p class="kpi-value">{car_age} yrs</p>
-                <div class="kpi-note">Calculated from model year</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with k3:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Mileage / Year</div>
-                <p class="kpi-value">{mileage_per_year:,.0f}</p>
-                <div class="kpi-note">Average annual usage</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-# ==============================================================================
-# Page 2: Explainable AI (Waterfall)
-# ==============================================================================
-elif page == "Explainable AI (Waterfall)":
-    input_df = st.session_state.get("last_input_df")
-    prediction = st.session_state.get("last_prediction")
-    if input_df is None or prediction is None:
-        run_and_store_prediction()
-        input_df = st.session_state["last_input_df"]
-        prediction = st.session_state["last_prediction"]
-
-    prediction = float(prediction)
-    base_value, contributions, method_used = compute_waterfall_contributions(bundle, input_df, prediction)
-
-    st.markdown(
-        f"""
-        <div class="section-header">
-            <h3 style="margin:0 0 4px 0;">📊 Waterfall Price Attribution</h3>
-            <span style="font-size:13px; opacity:0.8;">Method: {method_used} · Predicted Price: ${prediction:,.0f} · Green increases price · Red decreases price</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    fig = plot_waterfall(base_value, contributions, prediction, st.session_state["dark_mode"], top_n=None)
-    st.pyplot(fig, use_container_width=True)
-
-    contrib_rows = []
-    for k, v in contributions.items():
-        cur_val = input_df[k].iloc[0] if k in input_df.columns else "—"
-        if isinstance(cur_val, float):
-            cur_str = f"{cur_val:,.2f}" if not np.isnan(cur_val) else "—"
+    if ask > 0:
+        diff = (ask - prediction) / prediction * 100
+        if ask <= lo:
+            msg, bgc = f"🟢 Great deal · asking is {abs(diff):.1f}% below the estimate", "rgba(16,185,129,.18)"
+        elif ask <= hi:
+            msg, bgc = f"🟡 Fair price · within the expected range ({diff:+.1f}% vs estimate)", "rgba(245,158,11,.18)"
         else:
-            cur_str = str(cur_val)
-        contrib_rows.append(
-            {
-                "Feature": k.replace("_", " ").title(),
-                "Current Value": cur_str,
-                "Impact ($)": round(float(v), 2),
-                "Effect": "↑ Increases Price" if v >= 0 else "↓ Decreases Price",
-            }
-        )
+            msg, bgc = f"🔴 Overpriced · asking is {diff:.1f}% above the estimate", "rgba(244,63,94,.18)"
+        st.markdown(f'<div class="deal" style="background:{bgc}">{msg}</div>', unsafe_allow_html=True)
+    st.plotly_chart(fig_range(prediction, lo, hi, ask or None, dark), use_container_width=True)
 
-    contrib_df = (
-        pd.DataFrame(contrib_rows)
-        .sort_values(by="Impact ($)", key=lambda s: s.abs(), ascending=False)
-        .reset_index(drop=True)
-    )
-    st.dataframe(contrib_df, use_container_width=True, hide_index=True)
+    report = pd.DataFrame([{**values, "predicted_price": round(prediction, 2),
+                            "range_low": round(lo, 2), "range_high": round(hi, 2)}])
+    st.download_button("⬇️ Download valuation report (CSV)", report.to_csv(index=False).encode("utf-8"),
+                       file_name="autoval_report.csv", mime="text/csv", use_container_width=True)
 
-# ==============================================================================
-# Page 3: Feature Relationships
-# ==============================================================================
-else:
-    input_df = st.session_state.get("last_input_df")
-    user_values = st.session_state.get("last_values", get_current_values())
-    if input_df is None:
-        run_and_store_prediction()
-        input_df = st.session_state["last_input_df"]
-        user_values = st.session_state["last_values"]
+# ============================== Explain tab ==============================
+with tab_xai:
+    ck = repr(sorted(values.items()))
+    if st.session_state.get("xai_key") != ck:
+        with st.spinner("Computing attribution…"):
+            st.session_state["xai"] = contributions(bundle, input_df, prediction, bg, num_cols, cat_cols)
+            st.session_state["xai_key"] = ck
+    base, contrib, method = st.session_state["xai"]
 
-    st.markdown(
-        """
-        <div class="section-header">
-            <h3 style="margin:0 0 4px 0;">📈 Feature Relationships & Sensitivity</h3>
-            <span style="font-size:13px; opacity:0.8;">Compare how changing the make or mileage shifts the predicted price using the last predicted specs.</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    st.markdown(f'<div class="sec"><b>📊 Waterfall · {values["make_name"]}</b><br>'
+                f'<span style="font-size:13px;opacity:.8">Method: {method} · Predicted ${prediction:,.0f} · '
+                f'Green raises the price, red lowers it</span></div>', unsafe_allow_html=True)
+    st.plotly_chart(fig_waterfall(base, contrib, prediction, dark), use_container_width=True)
 
-    col_a, col_b = st.columns(2)
-    with col_a:
+    rows = []
+    for f, v in contrib.items():
+        cur = input_df[f].iloc[0] if f in input_df.columns else "—"
+        cur = "—" if (isinstance(cur, float) and np.isnan(cur)) else (f"{cur:,.2f}" if isinstance(cur, (float, np.floating)) else str(cur))
+        rows.append({"Feature": f.replace("_", " ").title(), "Current Value": cur, "Impact ($)": round(float(v), 2),
+                     "Effect": "↑ Increases" if v >= 0 else "↓ Decreases"})
+    tbl = pd.DataFrame(rows).sort_values("Impact ($)", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
+    st.dataframe(tbl, use_container_width=True, hide_index=True)
+    st.download_button("⬇️ Download attribution (CSV)", tbl.to_csv(index=False).encode("utf-8"),
+                       file_name="autoval_attribution.csv", mime="text/csv")
+
+# ============================== Market insights tab ==============================
+with tab_mkt:
+    st.markdown('<div class="sec"><b>📈 Feature Relationships & Sensitivity</b><br><span style="font-size:13px;opacity:.8">'
+                'Every chart re-predicts your current specs while changing one thing. The orange dot is your car.</span></div>',
+                unsafe_allow_html=True)
+    a, b = st.columns(2)
+    with a:
         if make_options:
-            fig_make = plot_make_comparison(
-                model, input_df, make_options, str(user_values.get("make_name", "")), st.session_state["dark_mode"]
-            )
-            st.pyplot(fig_make, use_container_width=True)
+            st.plotly_chart(fig_makes(model, input_df, make_options, str(values["make_name"]), dark), use_container_width=True)
         else:
             st.info("No known make categories were found in the model bundle.")
-    with col_b:
-        fig_mile = plot_mileage_curve(model, input_df, st.session_state["dark_mode"])
-        st.pyplot(fig_mile, use_container_width=True)
+    with b:
+        ms = np.linspace(0, 200000, 25)
+        st.plotly_chart(fig_curve(ms, sweep(model, input_df, "mileage", ms), float(values["mileage"]), prediction,
+                                  "Price Sensitivity to Mileage", "Mileage", dark, fmt="~s"), use_container_width=True)
+    ys = np.arange(2005, 2027)
+    st.plotly_chart(fig_curve(ys, sweep(model, input_df, "year", ys), int(values["year"]), prediction,
+                              "Depreciation Curve by Model Year", "Model year", dark, fmt="d"), use_container_width=True)
+
+# ============================== Compare scenarios tab ==============================
+with tab_cmp:
+    st.markdown("### Compare up to 5 saved scenarios")
+    n1, n2 = st.columns([3, 1])
+    label = n1.text_input("Scenario name", value=f"{values['make_name']} {int(values['year'])}", label_visibility="collapsed")
+    if n2.button("➕ Save current", use_container_width=True):
+        if len(st.session_state["scenarios"]) >= 5:
+            st.warning("Maximum of 5 scenarios. Clear some first.")
+        else:
+            st.session_state["scenarios"].append({"Scenario": label, "Make": values["make_name"],
+                                                  "Year": int(values["year"]), "Mileage": float(values["mileage"]),
+                                                  "Price": round(prediction, 0)})
+    sc = st.session_state["scenarios"]
+    if sc:
+        df_sc = pd.DataFrame(sc)
+        fig = go.Figure(go.Bar(x=df_sc["Scenario"], y=df_sc["Price"], marker_color="#0ea5e9",
+                               text=[f"${p:,.0f}" for p in df_sc["Price"]], textposition="outside"))
+        fig.update_yaxes(tickprefix="$", tickformat=",.0f")
+        st.plotly_chart(style(fig, dark, "Scenario Comparison", h=380), use_container_width=True)
+        st.dataframe(df_sc, use_container_width=True, hide_index=True)
+        if st.button("🗑️ Clear scenarios"):
+            st.session_state["scenarios"] = []
+            st.rerun()
+    else:
+        st.info("Change the specs in the Valuation tab, then save each variant here to compare them.")
