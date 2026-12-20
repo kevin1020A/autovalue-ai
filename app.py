@@ -141,7 +141,35 @@ def load_bundle(path: str = "used_car_price_model.joblib"):
     return {"model": raw}
 
 
-def build_input_df(values: dict, features: list[str] | None) -> pd.DataFrame:
+def get_default_for_feature(col: str, background_X: pd.DataFrame | None):
+    if col in DEFAULT_VALUES:
+        return DEFAULT_VALUES[col]
+    if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
+        ref = background_X[col]
+        if pd.api.types.is_numeric_dtype(ref):
+            med = ref.median()
+            return float(med) if pd.notna(med) else 0.0
+        mode = ref.dropna().mode()
+        return str(mode.iloc[0]) if len(mode) > 0 else "Unknown"
+    if col == "mileage":
+        return 45000.0
+    if col == "year":
+        return 2019
+    return "Unknown"
+
+
+def is_numeric_feature(col: str, background_X: pd.DataFrame | None) -> bool:
+    if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
+        return bool(pd.api.types.is_numeric_dtype(background_X[col]))
+    val = DEFAULT_VALUES.get(col)
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def build_input_df(
+    values: dict,
+    features: list[str] | None,
+    background_X: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     row = dict(values)
     year = float(row.get("year", REFERENCE_YEAR))
     mileage = float(row.get("mileage", 0.0))
@@ -155,6 +183,20 @@ def build_input_df(values: dict, features: list[str] | None) -> pd.DataFrame:
             if col not in df.columns:
                 df[col] = np.nan
         df = df[features]
+
+        if isinstance(background_X, pd.DataFrame):
+            for col in features:
+                if col not in background_X.columns:
+                    continue
+                ref_col = background_X[col]
+                if pd.api.types.is_numeric_dtype(ref_col):
+                    df[col] = pd.to_numeric(df[col], errors="coerce")
+                    if df[col].isna().all():
+                        med = ref_col.median()
+                        df[col] = float(med) if pd.notna(med) else 0.0
+                else:
+                    df[col] = df[col].astype(str)
+                    df.loc[df[col].isin(["", "nan", "None", "N/A"]), col] = np.nan
     return df
 
 
@@ -192,10 +234,11 @@ def compute_waterfall_contributions(bundle: dict, input_df: pd.DataFrame, predic
     contributions = {}
     for col in input_df.columns:
         perturbed = input_df.copy()
+        fallback_val = get_default_for_feature(col, background_X)
         if pd.api.types.is_numeric_dtype(perturbed[col]):
-            perturbed[col] = DEFAULT_VALUES.get(col, 0.0)
+            perturbed[col] = pd.to_numeric(fallback_val, errors="coerce")
         else:
-            perturbed[col] = DEFAULT_VALUES.get(col, "Unknown")
+            perturbed[col] = str(fallback_val)
         try:
             alt_pred = float(model.predict(perturbed)[0])
             contributions[col] = prediction - alt_pred
@@ -306,6 +349,7 @@ except Exception as exc:
 
 model = bundle.get("model")
 features = bundle.get("features")
+background_X = bundle.get("background_X")
 
 if model is None:
     st.error("Model object was not found inside used_car_price_model.joblib.")
@@ -317,14 +361,18 @@ optional_present = [f for f in active_features if f not in REQUIRED_FEATURES and
 
 for col in required_present + optional_present:
     key = f"field_{col}"
+    default_val = get_default_for_feature(col, background_X)
+    numeric = is_numeric_feature(col, background_X)
     if key not in st.session_state:
-        default_val = DEFAULT_VALUES.get(col, 0.0 if col == "mileage" else "N/A")
         if col == "year":
             st.session_state[key] = int(default_val)
-        elif isinstance(default_val, (int, float)):
+        elif numeric:
             st.session_state[key] = float(default_val)
         else:
             st.session_state[key] = str(default_val)
+    else:
+        if numeric and isinstance(st.session_state[key], str):
+            st.session_state[key] = float(default_val) if col != "year" else int(default_val)
 
 # ==============================================================================
 # Sidebar Controls (Defaults + Required vs Optional)
@@ -366,8 +414,7 @@ with st.sidebar:
     with st.expander("⚙️ Optional Features (Defaulted)", expanded=True):
         for col in optional_present:
             key = f"field_{col}"
-            default_val = DEFAULT_VALUES.get(col, "N/A")
-            if isinstance(default_val, (int, float)):
+            if is_numeric_feature(col, background_X):
                 user_values[col] = st.number_input(col, key=key)
             else:
                 user_values[col] = st.text_input(col, key=key)
@@ -375,10 +422,10 @@ with st.sidebar:
     if st.button("↺ Reset to Defaults", use_container_width=True):
         for col in required_present + optional_present:
             key = f"field_{col}"
-            default_val = DEFAULT_VALUES.get(col, 0.0 if col == "mileage" else "N/A")
+            default_val = get_default_for_feature(col, background_X)
             if col == "year":
                 st.session_state[key] = int(default_val)
-            elif isinstance(default_val, (int, float)):
+            elif is_numeric_feature(col, background_X):
                 st.session_state[key] = float(default_val)
             else:
                 st.session_state[key] = str(default_val)
@@ -392,10 +439,19 @@ if missing_required:
     st.error(f"Please fill in the required fields: {', '.join(missing_required)}")
     st.stop()
 
-input_df = build_input_df(user_values, features)
-prediction = float(model.predict(input_df)[0])
-car_age = int(input_df["car_age"].iloc[0])
-mileage_per_year = float(input_df["mileage_per_year"].iloc[0])
+input_df = build_input_df(user_values, features, background_X=background_X)
+
+try:
+    prediction = float(model.predict(input_df)[0])
+except Exception as exc:
+    st.error(f"Prediction failed: {exc}")
+    with st.expander("Debug input dtypes & values"):
+        st.write(input_df.dtypes.astype(str))
+        st.dataframe(input_df, use_container_width=True)
+    st.stop()
+
+car_age = int(input_df["car_age"].iloc[0]) if "car_age" in input_df.columns else max(0, REFERENCE_YEAR - int(user_values.get("year", REFERENCE_YEAR)))
+mileage_per_year = float(input_df["mileage_per_year"].iloc[0]) if "mileage_per_year" in input_df.columns else float(user_values.get("mileage", 0.0)) / max(1.0, car_age)
 
 # ==============================================================================
 # KPI Cards
