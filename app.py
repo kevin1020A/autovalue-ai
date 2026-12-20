@@ -127,11 +127,29 @@ DEFAULT_VALUES = {
     "wheel_system": "FWD",
     "horsepower": 203.0,
     "engine_displacement": 2.5,
+    "city_fuel_economy": 28.0,
+    "highway_fuel_economy": 39.0,
+    "franchise_dealer": 1.0,
+}
+
+NUMERIC_HINTS = {
+    "year",
+    "mileage",
+    "car_age",
+    "mileage_per_year",
+    "horsepower",
+    "engine_displacement",
+    "city_fuel_economy",
+    "highway_fuel_economy",
+    "combine_mpg",
+    "franchise_dealer",
+    "owner_count",
+    "seller_rating",
 }
 
 
 # ==============================================================================
-# Bundle Loading & Feature Engineering
+# Bundle Loading & Schema Inspection
 # ==============================================================================
 @st.cache_resource
 def load_bundle(path: str = "used_car_price_model.joblib"):
@@ -141,34 +159,95 @@ def load_bundle(path: str = "used_car_price_model.joblib"):
     return {"model": raw}
 
 
-def get_default_for_feature(col: str, background_X: pd.DataFrame | None):
+def extract_column_transformer_types(model, bundle: dict):
+    num_cols = set()
+    cat_cols = set()
+
+    candidates = [model, bundle.get("preprocessor")]
+    for obj in candidates:
+        if obj is None:
+            continue
+        ct = None
+        if hasattr(obj, "transformers_"):
+            ct = obj
+        elif hasattr(obj, "named_steps"):
+            for step in obj.named_steps.values():
+                if hasattr(step, "transformers_"):
+                    ct = step
+                    break
+        if ct is None:
+            continue
+
+        for name, transformer, cols in ct.transformers_:
+            if name == "remainder" and transformer == "drop":
+                continue
+            if cols is None or isinstance(cols, slice):
+                continue
+            col_list = list(cols) if isinstance(cols, (list, tuple, np.ndarray, pd.Index)) else [cols]
+            t_str = str(transformer).lower()
+            is_num = any(k in t_str for k in ["num", "scaler", "imputer", "numeric"]) and "onehot" not in t_str and "cat" not in t_str
+            if hasattr(transformer, "named_steps"):
+                step_names = " ".join(transformer.named_steps.keys()).lower()
+                if "onehot" in step_names or "encoder" in step_names:
+                    is_num = False
+                elif "scaler" in step_names or "imputer" in step_names:
+                    is_num = True
+            for c in col_list:
+                if is_num:
+                    num_cols.add(c)
+                else:
+                    cat_cols.add(c)
+
+    return num_cols, cat_cols
+
+
+def is_numeric_feature(col: str, background_X: pd.DataFrame | None, ct_num_cols: set, ct_cat_cols: set) -> bool:
+    if col in ct_num_cols and col not in ct_cat_cols:
+        return True
+    if col in ct_cat_cols and col not in ct_num_cols:
+        return False
+    if col in NUMERIC_HINTS:
+        return True
+    if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
+        series = background_X[col]
+        if pd.api.types.is_numeric_dtype(series):
+            return True
+        converted = pd.to_numeric(series, errors="coerce")
+        if converted.notna().mean() > 0.8:
+            return True
+    val = DEFAULT_VALUES.get(col)
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def get_default_for_feature(col: str, background_X: pd.DataFrame | None, numeric: bool):
     if col in DEFAULT_VALUES:
-        return DEFAULT_VALUES[col]
+        val = DEFAULT_VALUES[col]
+        if numeric and isinstance(val, str):
+            return 0.0
+        return val
     if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
         ref = background_X[col]
-        if pd.api.types.is_numeric_dtype(ref):
-            med = ref.median()
+        if numeric:
+            converted = pd.to_numeric(ref, errors="coerce")
+            med = converted.median()
             return float(med) if pd.notna(med) else 0.0
-        mode = ref.dropna().mode()
-        return str(mode.iloc[0]) if len(mode) > 0 else "Unknown"
+        mode = ref.dropna().astype(str)
+        mode = mode[~mode.isin(["", "nan", "None", "N/A", "Unknown"])]
+        vc = mode.value_counts()
+        return str(vc.index[0]) if len(vc) > 0 else "Unknown"
     if col == "mileage":
         return 45000.0
     if col == "year":
         return 2019
-    return "Unknown"
-
-
-def is_numeric_feature(col: str, background_X: pd.DataFrame | None) -> bool:
-    if isinstance(background_X, pd.DataFrame) and col in background_X.columns:
-        return bool(pd.api.types.is_numeric_dtype(background_X[col]))
-    val = DEFAULT_VALUES.get(col)
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+    return 0.0 if numeric else "Unknown"
 
 
 def build_input_df(
     values: dict,
     features: list[str] | None,
-    background_X: pd.DataFrame | None = None,
+    background_X: pd.DataFrame | None,
+    ct_num_cols: set,
+    ct_cat_cols: set,
 ) -> pd.DataFrame:
     row = dict(values)
     year = float(row.get("year", REFERENCE_YEAR))
@@ -184,19 +263,16 @@ def build_input_df(
                 df[col] = np.nan
         df = df[features]
 
-        if isinstance(background_X, pd.DataFrame):
-            for col in features:
-                if col not in background_X.columns:
-                    continue
-                ref_col = background_X[col]
-                if pd.api.types.is_numeric_dtype(ref_col):
-                    df[col] = pd.to_numeric(df[col], errors="coerce")
-                    if df[col].isna().all():
-                        med = ref_col.median()
-                        df[col] = float(med) if pd.notna(med) else 0.0
-                else:
-                    df[col] = df[col].astype(str)
-                    df.loc[df[col].isin(["", "nan", "None", "N/A"]), col] = np.nan
+        for col in features:
+            numeric = is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols)
+            if numeric:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+                if df[col].isna().all():
+                    default_num = get_default_for_feature(col, background_X, True)
+                    df[col] = float(default_num) if pd.notna(default_num) else np.nan
+            else:
+                df[col] = df[col].astype(str)
+                df.loc[df[col].isin(["", "nan", "None", "N/A"]), col] = np.nan
     return df
 
 
@@ -209,9 +285,8 @@ def compute_waterfall_contributions(bundle: dict, input_df: pd.DataFrame, predic
     try:
         import shap
 
-        if preprocessor is not None:
-            X_bg = background_X if isinstance(background_X, pd.DataFrame) else input_df
-            X_bg_t = preprocessor.transform(X_bg)
+        if preprocessor is not None and isinstance(background_X, pd.DataFrame):
+            X_bg_t = preprocessor.transform(background_X)
             X_in_t = preprocessor.transform(input_df)
             feature_names = (
                 list(preprocessor.get_feature_names_out())
@@ -234,11 +309,9 @@ def compute_waterfall_contributions(bundle: dict, input_df: pd.DataFrame, predic
     contributions = {}
     for col in input_df.columns:
         perturbed = input_df.copy()
-        fallback_val = get_default_for_feature(col, background_X)
-        if pd.api.types.is_numeric_dtype(perturbed[col]):
-            perturbed[col] = pd.to_numeric(fallback_val, errors="coerce")
-        else:
-            perturbed[col] = str(fallback_val)
+        is_num = pd.api.types.is_numeric_dtype(perturbed[col])
+        fallback_val = get_default_for_feature(col, background_X, is_num)
+        perturbed[col] = float(fallback_val) if is_num else str(fallback_val)
         try:
             alt_pred = float(model.predict(perturbed)[0])
             contributions[col] = prediction - alt_pred
@@ -355,14 +428,16 @@ if model is None:
     st.error("Model object was not found inside used_car_price_model.joblib.")
     st.stop()
 
+ct_num_cols, ct_cat_cols = extract_column_transformer_types(model, bundle)
+
 active_features = list(features) if features else list(DEFAULT_VALUES.keys())
 required_present = [f for f in REQUIRED_FEATURES if f in active_features or f in DEFAULT_VALUES]
 optional_present = [f for f in active_features if f not in REQUIRED_FEATURES and f not in ENGINEERED_FEATURES]
 
 for col in required_present + optional_present:
     key = f"field_{col}"
-    default_val = get_default_for_feature(col, background_X)
-    numeric = is_numeric_feature(col, background_X)
+    numeric = is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols)
+    default_val = get_default_for_feature(col, background_X, numeric)
     if key not in st.session_state:
         if col == "year":
             st.session_state[key] = int(default_val)
@@ -371,8 +446,12 @@ for col in required_present + optional_present:
         else:
             st.session_state[key] = str(default_val)
     else:
-        if numeric and isinstance(st.session_state[key], str):
-            st.session_state[key] = float(default_val) if col != "year" else int(default_val)
+        cur = st.session_state[key]
+        if numeric and isinstance(cur, str):
+            parsed = pd.to_numeric(cur, errors="coerce")
+            st.session_state[key] = int(parsed) if col == "year" and pd.notna(parsed) else (float(parsed) if pd.notna(parsed) else float(default_val))
+        elif not numeric and isinstance(cur, (int, float)):
+            st.session_state[key] = str(cur)
 
 # ==============================================================================
 # Sidebar Controls (Defaults + Required vs Optional)
@@ -414,7 +493,7 @@ with st.sidebar:
     with st.expander("⚙️ Optional Features (Defaulted)", expanded=True):
         for col in optional_present:
             key = f"field_{col}"
-            if is_numeric_feature(col, background_X):
+            if is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols):
                 user_values[col] = st.number_input(col, key=key)
             else:
                 user_values[col] = st.text_input(col, key=key)
@@ -422,10 +501,11 @@ with st.sidebar:
     if st.button("↺ Reset to Defaults", use_container_width=True):
         for col in required_present + optional_present:
             key = f"field_{col}"
-            default_val = get_default_for_feature(col, background_X)
+            numeric = is_numeric_feature(col, background_X, ct_num_cols, ct_cat_cols)
+            default_val = get_default_for_feature(col, background_X, numeric)
             if col == "year":
                 st.session_state[key] = int(default_val)
-            elif is_numeric_feature(col, background_X):
+            elif numeric:
                 st.session_state[key] = float(default_val)
             else:
                 st.session_state[key] = str(default_val)
@@ -439,7 +519,7 @@ if missing_required:
     st.error(f"Please fill in the required fields: {', '.join(missing_required)}")
     st.stop()
 
-input_df = build_input_df(user_values, features, background_X=background_X)
+input_df = build_input_df(user_values, features, background_X, ct_num_cols, ct_cat_cols)
 
 try:
     prediction = float(model.predict(input_df)[0])
