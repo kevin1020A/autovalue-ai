@@ -1,150 +1,179 @@
-"""Deep Learning Lab page for AutoVal AI.
-Needs used_car_nn_ensemble.joblib (created by nn_training_cell.py in the notebook)."""
+from pathlib import Path
+import sys
 import joblib
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 
-NN_PATH = "used_car_nn_ensemble.joblib"
+MODEL_FILENAME = "used_car_nn_ensemble.joblib"
+
+
+def _log1p(y):
+    y_arr = np.clip(np.asarray(y, dtype=float), 0.0, None)
+    return np.log1p(y_arr)
+
+
+def _expm1_clipped(y):
+    y_arr = np.clip(np.asarray(y, dtype=float), 0.0, 20.0)
+    return np.expm1(y_arr)
+
+
+def _install_pickle_shims():
+    for name in ("main", "__main__", "app", __name__):
+        mod = sys.modules.get(name)
+        if mod is not None:
+            setattr(mod, "_log1p", _log1p)
+            setattr(mod, "_expm1_clipped", _expm1_clipped)
+
+
+_install_pickle_shims()
+
+
+def _align_df_for_estimator(estimator, df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+
+    cols = None
+    regressor = getattr(estimator, "regressor_", None)
+    preprocessor = (
+        regressor.named_steps.get("preprocessor")
+        if regressor is not None and hasattr(regressor, "named_steps")
+        else None
+    )
+
+    for est in (estimator, regressor, preprocessor):
+        if est is not None and hasattr(est, "feature_names_in_"):
+            cols = list(est.feature_names_in_)
+            break
+
+    if cols is not None:
+        for col in cols:
+            if col not in out.columns:
+                out[col] = np.nan
+        out = out[cols]
+
+    for col in out.select_dtypes(include=["object", "string"]).columns:
+        out[col] = out[col].where(out[col].isna(), out[col].astype(str))
+
+    return out
+
+
+def ensemble_predict(models, df: pd.DataFrame) -> np.ndarray:
+    if not isinstance(models, (list, tuple)):
+        models = [models]
+
+    preds = []
+    for m in models:
+        aligned = _align_df_for_estimator(m, df)
+        pred = np.asarray(m.predict(aligned), dtype=float).reshape(-1)
+        preds.append(pred)
+
+    stacked = np.vstack(preds)
+    mean_pred = stacked.mean(axis=0)
+    std_pred = (
+        stacked.std(axis=0, ddof=1)
+        if stacked.shape[0] > 1
+        else np.zeros(stacked.shape[1], dtype=float)
+    )
+    return np.column_stack([mean_pred, std_pred])
 
 
 @st.cache_resource
-def load_nn(path=NN_PATH):
+def _load_nn_bundle(model_path: str):
+    _install_pickle_shims()
+    return joblib.load(model_path)
+
+
+def _resolve_model_path() -> Path | None:
+    app_dir = Path(__file__).resolve().parent
+    for p in (app_dir / MODEL_FILENAME, Path.cwd() / MODEL_FILENAME):
+        if p.exists():
+            return p
+    return None
+
+
+def render(
+    res=None,
+    bundle=None,
+    bg=None,
+    dark=None,
+    style=None,
+    add_engineered=None,
+    safe_predict=None,
+    model_info=None,
+    REFERENCE_YEAR=None,
+):
+    _install_pickle_shims()
+    st.subheader("Deep Learning Lab")
+    st.caption(
+        "Classical ML models usually generalize faster and more reliably on tabular car data, "
+        "while this neural ensemble adds non-linear capacity and inter-network uncertainty (±2 std)."
+    )
+
+    model_path = _resolve_model_path()
+    if model_path is None:
+        st.warning(
+            f"Could not find `{MODEL_FILENAME}` next to `app.py`. "
+            "Move the file into the project folder and reload."
+        )
+        return
+
     try:
-        return joblib.load(path)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:  # version mismatch, corrupt file...
-        return {"error": str(exc)}
-
-
-def ensemble_predict(models, df):
-    """Rows = networks, columns = cars."""
-    return np.vstack([np.asarray(m.predict(df), dtype=float).reshape(-1) for m in models])
-
-
-def sweep_frame(df, col, values, add_engineered):
-    rep = pd.concat([df] * len(values), ignore_index=True)
-    rep[col] = list(values)
-    if col in ("year", "mileage") and {"car_age", "mileage_per_year"} <= set(rep.columns):
-        add_engineered(rep)
-    return rep
-
-
-def _verdict(gap):
-    if gap <= 7:
-        return "🟢 Strong agreement", "Two very different kinds of models give almost the same price, so this estimate is more trustworthy.", "rgba(16,185,129,.18)"
-    if gap <= 15:
-        return "🟡 Moderate agreement", "The two models are fairly close. Use the range as a guide.", "rgba(245,158,11,.18)"
-    return "🔴 The models disagree", "The two models see this car differently. Treat the price with caution and double-check the details.", "rgba(244,63,94,.18)"
-
-
-def render(res, bundle, bg, dark, style, add_engineered, safe_predict, model_info, ref_year):
-    st.markdown(
-        '<div class="sec"><b>🧠 Deep Learning Lab</b><br><span style="font-size:13px;opacity:.8">'
-        'A second opinion from a <b>neural network ensemble</b> (5 networks, 3 hidden layers each). '
-        'If independent models agree, you can trust the price more. If they disagree, be careful.</span></div>',
-        unsafe_allow_html=True)
-
-    if res is None:
-        st.info("Run a prediction first from **Predict Price**.")
+        nn_bundle = _load_nn_bundle(str(model_path))
+    except Exception as exc:
+        st.error(f"Failed to load `{MODEL_FILENAME}`: {exc}")
         return
 
-    nn = load_nn()
-    if nn is None:
-        st.warning("The neural network file `used_car_nn_ensemble.joblib` was not found next to `app.py`.")
-        st.markdown("**To enable this page:** run the cell in `nn_training_cell.py` in your Colab notebook "
-                    "(it takes a few minutes), download `used_car_nn_ensemble.joblib`, and upload it to GitHub "
-                    "in the same folder as `app.py`.")
-        return
-    if "error" in nn:
-        st.error(f"Could not load the neural network file: {nn['error']}")
-        st.caption("Make sure the notebook and `requirements.txt` use the same scikit-learn version.")
+    models = nn_bundle.get("models") if isinstance(nn_bundle, dict) else nn_bundle
+    if not models:
+        st.error("The ensemble bundle does not contain valid models.")
         return
 
-    models, model, df = nn["models"], bundle["model"], res["df"]
-    tree_price = float(res["prediction"])
-    P = ensemble_predict(models, df)[:, 0]
-    if np.isnan(P).any():
-        st.error("The neural networks could not predict this car. Check the inputs.")
-        return
-    nn_mean, nn_std = float(P.mean()), float(P.std(ddof=1)) if len(P) > 1 else 0.0
-    lo, hi = max(0.0, nn_mean - 2 * nn_std), nn_mean + 2 * nn_std
-    gap = abs(nn_mean - tree_price) / max(tree_price, 1.0) * 100
-    name, _ = model_info()
+    if isinstance(nn_bundle, dict):
+        c1, c2, c3 = st.columns(3)
+        if "test_mae" in nn_bundle:
+            c1.metric("Test MAE", f"{nn_bundle['test_mae']:,.0f}")
+        if "test_r2" in nn_bundle:
+            c2.metric("Test R2", f"{nn_bundle['test_r2']:.4f}")
+        if "coverage" in nn_bundle:
+            c3.metric("Coverage (±2 std)", f"{nn_bundle['coverage']:.0%}")
 
-    c1, c2, c3 = st.columns(3)
-    c1.metric(f"{name} price", f"${tree_price:,.0f}")
-    c2.metric("Neural network price", f"${nn_mean:,.0f}", f"{nn_mean - tree_price:+,.0f} vs {name}", delta_color="off")
-    c3.metric("Difference between models", f"{gap:.1f}%")
-    title, text, bgc = _verdict(gap)
-    st.markdown(f'<div style="border-radius:14px;padding:12px 18px;margin:10px 0;background:{bgc}">'
-                f'<b>{title}</b> · {text}</div>', unsafe_allow_html=True)
+    source_df = None
+    if isinstance(res, dict):
+        for key in ("X_test_display", "X_test", "df_sample", "sample_df", "data"):
+            val = res.get(key)
+            if isinstance(val, pd.DataFrame) and not val.empty:
+                source_df = val
+                break
 
-    # ---------- chart 1: second opinion
-    fig = go.Figure()
-    fig.add_trace(go.Bar(x=[hi - lo], y=[""], base=[lo], orientation="h", marker_color="rgba(14,165,233,.30)",
-                         name="Neural networks' likely range", hovertemplate=f"${lo:,.0f} – ${hi:,.0f}<extra></extra>"))
-    fig.add_trace(go.Scatter(x=P, y=[""] * len(P), mode="markers", name="Each neural network",
-                             marker=dict(size=13, color="#38bdf8", line=dict(width=1, color="white")),
-                             hovertemplate="$%{x:,.0f}<extra></extra>"))
-    fig.add_vline(x=tree_price, line=dict(color="#f59e0b", width=4), annotation_text=name, annotation_position="top")
-    fig.add_vline(x=nn_mean, line=dict(color="#0ea5e9", width=3, dash="dash"), annotation_text="Neural avg",
-                  annotation_position="bottom")
-    pad = max(hi - lo, abs(nn_mean - tree_price), nn_mean * 0.03)
-    fig.update_xaxes(tickprefix="$", tickformat=",.0f", range=[min(lo, tree_price) - pad, max(hi, tree_price) + pad])
-    fig.update_layout(legend=dict(orientation="h", y=-0.35), barmode="overlay")
-    st.plotly_chart(style(fig, dark, "Second opinion", h=260), width="stretch")
-    st.caption("Each blue dot is one neural network. The blue band is the range where they agree. "
-               "The orange line is your main model.")
+    if source_df is None:
+        st.info(
+            "Ensemble loaded. Upload a CSV file to run batch predictions "
+            "or connect an evaluation table from `app.py`."
+        )
+        uploaded = st.file_uploader("Upload CSV for prediction", type=["csv"], key="dl_lab_csv")
+        if uploaded is None:
+            return
+        source_df = pd.read_csv(uploaded, low_memory=False)
 
-    # ---------- chart 2: learned price curves
-    st.markdown("#### 📈 How both models see the price change")
-    options = [c for c in ("mileage", "year", "horsepower") if c in df.columns]
-    pick = st.radio("Change this feature", options, horizontal=True, key="dl_sweep",
-                    format_func=lambda c: c.replace("_", " ").title())
+    df = source_df.copy()
+    if callable(add_engineered):
+        try:
+            df = add_engineered(df)
+        except Exception:
+            pass
 
-    def rng(col):
-        s = pd.to_numeric(bg[col], errors="coerce").dropna() if isinstance(bg, pd.DataFrame) and col in bg.columns else pd.Series(dtype=float)
-        if col == "mileage":
-            return np.linspace(0, 200000, 25)
-        if col == "year":
-            lo_y = int(s.min()) if len(s) else 2005
-            return np.arange(lo_y, max(int(ref_year), lo_y + 1) + 1)
-        a, b = (s.quantile([0.02, 0.98]) if len(s) else (100, 400))
-        return np.linspace(float(a), float(b), 25)
+    pred_matrix = ensemble_predict(models, df)
+    out_df = df.copy()
+    out_df["nn_ensemble_pred"] = pred_matrix[:, 0]
+    out_df["nn_ensemble_std"] = pred_matrix[:, 1]
 
-    xs = rng(pick)
-    rep = sweep_frame(df, pick, xs, add_engineered)
-    tree_curve = safe_predict(model, rep)
-    PN = ensemble_predict(models, rep)
-    m, s = PN.mean(axis=0), PN.std(axis=0, ddof=1)
+    st.dataframe(out_df.head(50), use_container_width=True)
 
-    fig2 = go.Figure()
-    fig2.add_trace(go.Scatter(x=xs, y=m + 2 * s, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
-    fig2.add_trace(go.Scatter(x=xs, y=np.maximum(m - 2 * s, 0), mode="lines", line=dict(width=0), fill="tonexty",
-                              fillcolor="rgba(14,165,233,.22)", name="Neural networks' range", hoverinfo="skip"))
-    fig2.add_trace(go.Scatter(x=xs, y=m, mode="lines", name="Neural network average", line=dict(color="#0ea5e9", width=3)))
-    fig2.add_trace(go.Scatter(x=xs, y=tree_curve, mode="lines", name=name, line=dict(color="#f59e0b", width=3, dash="dot")))
-    cur = df[pick].iloc[0]
-    if pd.notna(cur):
-        fig2.add_trace(go.Scatter(x=[cur], y=[tree_price], mode="markers", name="Your car",
-                                  marker=dict(size=14, color="#10b981", line=dict(width=2, color="white"))))
-    fig2.update_yaxes(tickprefix="$", tickformat=",.0f")
-    fig2.update_xaxes(title=pick.replace("_", " ").title(), tickformat="d" if pick == "year" else ",.0f")
-    fig2.update_layout(legend=dict(orientation="h", y=-0.25))
-    st.plotly_chart(style(fig2, dark, f"Price vs {pick.replace('_', ' ').title()} (everything else stays the same)", h=420),
-                    width="stretch")
-
-    # ---------- honesty table
-    st.markdown("#### 🧪 How good is each model? (on cars it never saw)")
-    rows = [{"Model": name, "Test MAE ($)": f"{bundle['test_mae']:,.0f}" if bundle.get("test_mae") is not None else "—",
-             "Test R²": f"{bundle['test_r2']:.3f}" if bundle.get("test_r2") is not None else "—"},
-            {"Model": f"Neural network ensemble ({nn.get('n_nets', len(models))} nets)",
-             "Test MAE ($)": f"{nn['test_mae']:,.0f}" if nn.get("test_mae") is not None else "—",
-             "Test R²": f"{nn['test_r2']:.3f}" if nn.get("test_r2") is not None else "—"}]
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-    if nn.get("coverage") is not None:
-        st.caption(f"The neural networks' range contained the real price for {nn['coverage']:.0%} of the test cars. "
-                   "It is a guide to uncertainty, not a guarantee.")
+    csv_bytes = out_df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="Download full predictions (CSV)",
+        data=csv_bytes,
+        file_name="predictions_nn_ensemble.csv",
+        mime="text/csv",
+        key="dl_lab_download_csv",
+    )
