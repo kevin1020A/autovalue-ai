@@ -3,6 +3,8 @@ Run:  pip install streamlit plotly joblib pandas numpy scikit-learn
       streamlit run app.py
 Keep used_car_price_model.joblib in the same folder.
 """
+from pathlib import Path
+import sys
 import joblib
 import numpy as np
 import pandas as pd
@@ -15,6 +17,30 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+# ============================== Pickle shims for Colab NN bundle ==============================
+def _log1p(y):
+    y_arr = np.clip(np.asarray(y, dtype=float), 0.0, None)
+    return np.log1p(y_arr)
+
+
+def _expm1_clipped(y):
+    y_arr = np.clip(np.asarray(y, dtype=float), 0.0, 20.0)
+    return np.expm1(y_arr)
+
+
+def _register_nn_pickle_shims():
+    targets = [sys.modules.get("__main__"), sys.modules.get(__name__)]
+    for mod in targets:
+        if mod is None:
+            continue
+        for fn_name, fn in (("_log1p", _log1p), ("_expm1_clipped", _expm1_clipped)):
+            if not hasattr(mod, fn_name):
+                setattr(mod, fn_name, fn)
+
+
+_register_nn_pickle_shims()
 
 HERO = "https://images.unsplash.com/photo-1544636331-e26879cd4d9b?auto=format&fit=crop&w=1800&q=85"
 REFERENCE_YEAR = 2022
@@ -74,9 +100,18 @@ def apply_theme(dark: bool):
 
 
 # ============================== Schema inspection ==============================
+def _resolve_model_file(filename="used_car_price_model.joblib") -> str:
+    app_dir = Path(__file__).resolve().parent
+    for candidate in (app_dir / filename, Path(filename)):
+        if candidate.exists():
+            return str(candidate)
+    return filename
+
+
 @st.cache_resource
 def load_bundle(path="used_car_price_model.joblib"):
-    raw = joblib.load(path)
+    resolved = _resolve_model_file(path)
+    raw = joblib.load(resolved)
     return raw if isinstance(raw, dict) else {"model": raw}
 
 
@@ -290,7 +325,7 @@ for c in fields:
     if f"field_{c}" not in st.session_state:
         st.session_state[f"field_{c}"] = initial(c)
 
-# ============================== Sidebar (3 pages only) ==============================
+# ============================== Sidebar (4 pages) ==============================
 PAGES = ["💰 Predict Price", "🔍 Explainable AI · Graph", "📋 Explainable AI · Feature Table", "🧠 Deep Learning Lab"]
 with st.sidebar:
     st.markdown('<p class="brand-title">🚘 AutoVal AI</p><p class="brand-sub">INTELLIGENT CAR VALUATION</p>',
@@ -553,5 +588,6 @@ elif page == PAGES[2]:
 
 # ============================== Page 4: Deep Learning Lab ==============================
 else:
+    _register_nn_pickle_shims()
     import dl_lab
     dl_lab.render(res, bundle, bg, dark, style, add_engineered, safe_predict, model_info, REFERENCE_YEAR)
